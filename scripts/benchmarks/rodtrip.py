@@ -19,6 +19,10 @@ Outcomes, most informative first:
                       contact or alignment)
 - ``no_run``          the identified net carries no axial or helical slot
                       run a rod can occupy
+- ``rod_incompatible`` the quotient graph matched nets, but the rod
+                      compatibility filter (#214) removed every one:
+                      no channel of any matched net can host the
+                      harvested rod's screw
 - ``no_net``          rods present but no library net matched, so there
                       is no blueprint to build on. This is the dominant
                       bucket and it is a *identification* limit, not a
@@ -27,11 +31,18 @@ Outcomes, most informative first:
                       prefilter, so this should be rare)
 - ``deconstruction_failed`` / ``driver_error``
 
+``--no-rod-filter`` switches the #214 filter off (``deconstruct(...,
+filter_rod_nets=False)``): every matched net goes to the builder, and
+the pre-filter taxonomy (``no_run`` / ``build_failed`` / ``verify_failed``
+instead of ``rod_incompatible``) measures what the filter removes. A
+measurement arm, not a way to build.
+
 Deterministic, resumable, and parallel in the same way as roundtrip.py.
 
 Usage:
     python scripts/benchmarks/rodtrip.py corpus_dir -o rodtrip.json
     python scripts/benchmarks/rodtrip.py corpus_dir --only rods.txt --n-jobs 12
+    python scripts/benchmarks/rodtrip.py rods.txt --no-rod-filter -o prefilter.json
 """
 
 from __future__ import annotations
@@ -44,9 +55,11 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+from _corpus import code_version
 from _corpus import collect as _collect
 
 from autografs import Autografs
+from autografs.deconstruct import deconstruct
 from autografs.exceptions import AutografsError
 from autografs.net import axial_runs, helical_runs
 from autografs.rods import rod_fragment
@@ -72,12 +85,16 @@ def _lateral_candidates(result) -> list:
     )[:MAX_LINKERS_PER_NET]
 
 
-def rodtrip_one(mofgen: Autografs, source, max_rmsd: float) -> dict:
+def rodtrip_one(
+    mofgen: Autografs, source, max_rmsd: float, filter_rod_nets: bool = True
+) -> dict:
     """Deconstruct one structure and attempt the verified rod rebuild."""
     record: dict = {"outcome": None, "net": None, "error": None}
     t0 = time.perf_counter()
     try:
-        result = mofgen.deconstruct(source)
+        result = deconstruct(
+            source, topologies=mofgen.topologies, filter_rod_nets=filter_rod_nets
+        )
     except (AutografsError, ValueError, KeyError, IndexError) as exc:
         record["outcome"] = "deconstruction_failed"
         record["error"] = f"{type(exc).__name__}: {exc}"
@@ -166,15 +183,23 @@ def rodtrip_one(mofgen: Autografs, source, max_rmsd: float) -> dict:
 _WORKER: dict = {}
 
 
-def _init_worker(topofile: str | None, max_rmsd: float) -> None:
+def _init_worker(
+    topofile: str | None, max_rmsd: float, filter_rod_nets: bool = True
+) -> None:
     _WORKER["mofgen"] = Autografs(topofile=topofile)
     _WORKER["max_rmsd"] = max_rmsd
+    _WORKER["filter_rod_nets"] = filter_rod_nets
 
 
 def _run_worker(path: str) -> tuple[str, dict]:
     name = Path(path).name
     try:
-        record = rodtrip_one(_WORKER["mofgen"], path, _WORKER["max_rmsd"])
+        record = rodtrip_one(
+            _WORKER["mofgen"],
+            path,
+            _WORKER["max_rmsd"],
+            filter_rod_nets=_WORKER["filter_rod_nets"],
+        )
     except Exception as exc:  # noqa: BLE001 - never lose a sweep to one CIF
         record = {"outcome": "driver_error", "error": f"{type(exc).__name__}: {exc}"}
     return name, record
@@ -201,6 +226,7 @@ def run(
     topofile: str | None = None,
     n_jobs: int = 1,
     checkpoint: Path | None = None,
+    filter_rod_nets: bool = True,
 ) -> dict:
     records = _load_checkpoint(checkpoint) if checkpoint is not None else {}
     if records:
@@ -212,7 +238,7 @@ def run(
             executor = ProcessPoolExecutor(
                 max_workers=n_jobs,
                 initializer=_init_worker,
-                initargs=(topofile, max_rmsd),
+                initargs=(topofile, max_rmsd, filter_rod_nets),
             )
             with executor:
                 stream = executor.map(
@@ -222,7 +248,7 @@ def run(
                     records[name] = record
                     _report(index, len(pending), name, record, handle)
         elif pending:
-            _init_worker(topofile, max_rmsd)
+            _init_worker(topofile, max_rmsd, filter_rod_nets)
             for index, path in enumerate(pending, 1):
                 name, record = _run_worker(str(path))
                 records[name] = record
@@ -233,7 +259,9 @@ def run(
     outcomes = Counter(r["outcome"] for r in records.values())
     return {
         "benchmark": "rodtrip",
+        "code": code_version(),
         "max_rmsd": max_rmsd,
+        "rod_filter": filter_rod_nets,
         "n_structures": len(records),
         "outcomes": dict(sorted(outcomes.items())),
         "structures": dict(sorted(records.items())),
@@ -263,6 +291,12 @@ def main() -> None:
     parser.add_argument("--n-jobs", type=int, default=1)
     parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--topofile", default=None)
+    parser.add_argument(
+        "--no-rod-filter",
+        action="store_true",
+        help="identify without the #214 rod-compatibility filter: the "
+        "pre-filter measurement arm (every matched net goes to the builder)",
+    )
     args = parser.parse_args()
 
     corpus = _collect(args.corpus)
@@ -284,6 +318,7 @@ def main() -> None:
         topofile=args.topofile,
         n_jobs=n_jobs,
         checkpoint=Path(args.checkpoint) if args.checkpoint else None,
+        filter_rod_nets=not args.no_rod_filter,
     )
     Path(args.output).write_text(json.dumps(payload, indent=1, default=str))
     print(f"\n{payload['n_structures']} structures -> {args.output}")

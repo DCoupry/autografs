@@ -65,6 +65,7 @@ from collections import Counter
 from pathlib import Path
 
 import numpy as np
+from _corpus import code_version
 from _corpus import collect as _collect
 from _mapping_order import graded_indices, n_combinations
 
@@ -591,6 +592,7 @@ def run(
     outcomes = Counter(record["outcome"] for record in records.values())
     return {
         "benchmark": "embedding",
+        "code": code_version(),
         "rebuild": rebuild,
         "n_structures": len(records),
         "outcomes": dict(sorted(outcomes.items())),

@@ -22,6 +22,7 @@ globbing a directory would count most materials twice.
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 
@@ -39,3 +40,29 @@ def collect(spec: str) -> list[Path]:
     if any(char in spec for char in "*?["):
         return sorted(Path(spec).parent.glob(path.name))
     return [path]
+
+
+def code_version() -> str | None:
+    """The commit the driver is running under, for the output header.
+
+    The paper's availability section had to bracket every experiment by
+    its output file's timestamp because no driver recorded what code it
+    ran; a run on a dirty tree is marked so the pin is honest about it.
+    """
+    repo = Path(__file__).resolve().parents[2]
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(repo), "describe", "--tags", "--always"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return head + ("-dirty" if dirty else "")

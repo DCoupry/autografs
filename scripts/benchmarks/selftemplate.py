@@ -41,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _corpus import code_version
 from _corpus import collect as _collect  # noqa: E402
 from embedding import bond_residuals  # noqa: E402
 
@@ -70,7 +71,7 @@ def selftemplate_one(mofgen: Autografs, source, max_rmsd: float) -> dict:
     record["n_fragment_types"] = len(result.fragments)
     record["fold"] = result.n_periodic_components
     if result.rod_units:
-        return _rod_selftemplate(mofgen, result, record, start)
+        return _rod_selftemplate(mofgen, result, record, start, max_rmsd)
     # catenated structures are IN scope: the recipe holds every
     # component's units, so the erected blueprint is a disconnected
     # quotient whose nets share the one real cell at their true
@@ -122,7 +123,9 @@ def selftemplate_one(mofgen: Autografs, source, max_rmsd: float) -> dict:
     return record
 
 
-def _rod_selftemplate(mofgen: Autografs, result, record: dict, start: float) -> dict:
+def _rod_selftemplate(
+    mofgen: Autografs, result, record: dict, start: float, max_rmsd: float
+) -> dict:
     """The rod arm: rebuild on the crystal's own slot run.
 
     Single rod, single periodic component only (the multi-rod and
@@ -164,6 +167,10 @@ def _rod_selftemplate(mofgen: Autografs, result, record: dict, start: float) -> 
             fragment,
             laterals,
             run=run,
+            # the same shape gate as the finite arm. Left at the rod
+            # builder's default (0.35) this arm gated at a threshold the
+            # header claimed was 0.5 (round-5 review, A6)
+            max_rmsd=max_rmsd,
             min_distance=None,
             bond_tolerance=10.0,
             verify_net=False,
@@ -275,6 +282,7 @@ def run(
             handle.close()
     return {
         "benchmark": "selftemplate",
+        "code": code_version(),
         "max_rmsd": max_rmsd,
         "n_structures": len(records),
         "outcomes": dict(Counter(r["outcome"] for r in records.values())),

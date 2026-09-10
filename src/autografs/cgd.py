@@ -281,7 +281,16 @@ def analyze(
         # the point group is metadata only: slot/SBU compatibility is
         # geometric (directional matching), so low-symmetry (C1)
         # vertices are perfectly usable and do not reject the net
-        pg = PointGroupAnalyzer(normalized, tolerance=0.1)
+        try:
+            pg = PointGroupAnalyzer(normalized, tolerance=0.1)
+        except ValueError:
+            # pymatgen's spherical-top branch can find no rotation axes
+            # at all and crash on max() of an empty sequence (hit on
+            # EPINET s-nets, never on RCSR). Since the symbol is
+            # metadata, fall back to C1 instead of rejecting the net --
+            # the serialized library only keeps the label anyway.
+            fragments.append(Fragment(atoms=fragment, pointgroup="C1", name="slot"))
+            continue
         fragments.append(Fragment(atoms=fragment, symmetry=pg, name="slot"))
     return fragments
 

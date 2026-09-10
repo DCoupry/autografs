@@ -1379,6 +1379,7 @@ def deconstruct(
     source: Structure | str | Path,
     topologies: Mapping[str, Topology] | None = None,
     fuse_parallel_bridges: bool = False,
+    filter_rod_nets: bool = True,
 ) -> Deconstruction:
     """Deconstruct a periodic structure into SBUs and its net.
 
@@ -1398,6 +1399,15 @@ def deconstruct(
         ``_fuse_parallel_bridges``). Off by default: it changes what a
         building unit is, so callers opt in (the round-trip census uses
         it as a fallback when the standard units admit no mapping).
+    filter_rod_nets : bool, optional
+        Drop candidate nets whose slot runs none of the harvested rods
+        can occupy (``_rod_compatible_nets``, #214). On by default -
+        the contracted points-of-extension tier compares connectivity
+        alone and discards the rod's screw, so unfiltered it assigns
+        nets the structure cannot realise. ``False`` reproduces the
+        pre-filter assignments (``net_candidates`` then equals
+        ``topological_candidates``); a measurement switch, not a
+        setting to build with.
 
     Returns
     -------
@@ -1656,39 +1666,43 @@ def deconstruct(
             poe_vertex, poe_images, rod_links
         )
         topological_candidates = list(net_candidates)
-        if rods:
+        if rods and filter_rod_nets:
             net_candidates = _rod_compatible_nets(
                 structure, rods, net_candidates, topologies
             )
-            if not net_candidates:
-                # fallback tier: the per-atom PoE convention found
-                # nothing the rod filter accepts, so retry with cut
-                # endpoints grouped by axial height (a paddlewheel
-                # ring's four carboxylate carbons become ONE point of
-                # extension, which is how O'Keeffe counts them).
-                # Fallback only - a structure the primary convention
-                # answers, buildably, never moves.
-                merged_maps = _merged_poe_maps(
-                    frac,
-                    structure.lattice.matrix,
-                    unwraps,
-                    rods,
-                    sorted(rod_indices),
-                    len(units),
-                )
-                if len(merged_maps[0]) > len(set(merged_maps[0].values())):
-                    merged_nets, merged_candidates = _identify_with(*merged_maps)
-                    if merged_candidates:
-                        subframework_nets = merged_nets
-                        topological_candidates = list(merged_candidates)
-                        poe_merged = True
-                        logger.info(
-                            "\t[x] grouped points-of-extension tier "
-                            f"matched: {', '.join(merged_candidates)}."
-                        )
-                        net_candidates = _rod_compatible_nets(
+        if rods and not net_candidates:
+            # fallback tier: the per-atom PoE convention found nothing
+            # (or nothing the rod filter accepts), so retry with cut
+            # endpoints grouped by axial height (a paddlewheel ring's
+            # four carboxylate carbons become ONE point of extension,
+            # which is how O'Keeffe counts them). Fallback only - a
+            # structure the primary convention answers, buildably,
+            # never moves.
+            merged_maps = _merged_poe_maps(
+                frac,
+                structure.lattice.matrix,
+                unwraps,
+                rods,
+                sorted(rod_indices),
+                len(units),
+            )
+            if len(merged_maps[0]) > len(set(merged_maps[0].values())):
+                merged_nets, merged_candidates = _identify_with(*merged_maps)
+                if merged_candidates:
+                    subframework_nets = merged_nets
+                    topological_candidates = list(merged_candidates)
+                    poe_merged = True
+                    logger.info(
+                        "\t[x] grouped points-of-extension tier "
+                        f"matched: {', '.join(merged_candidates)}."
+                    )
+                    net_candidates = (
+                        _rod_compatible_nets(
                             structure, rods, merged_candidates, topologies
                         )
+                        if filter_rod_nets
+                        else list(merged_candidates)
+                    )
 
     return Deconstruction(
         structure=structure,

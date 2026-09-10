@@ -91,7 +91,10 @@ every channel the harvested rod's screw cannot occupy is removed from
 `net_candidates` (the buildable answer), but stays visible in
 `topological_candidates` (the quotient-graph answer) — the distinction
 between "matched but geometrically impossible for this rod" and
-"matched nothing". Second, when the per-atom PoE convention finds
+"matched nothing". `deconstruct(source, topologies=...,
+filter_rod_nets=False)` switches the filter off to measure what it
+removes: `net_candidates` then equals `topological_candidates`. That is
+a measurement switch, not a setting to build with. Second, when the per-atom PoE convention finds
 nothing rod-compatible, identification retries with a **grouped-PoE
 fallback**: cut endpoints of one rod at the same axial height merged
 into a single point of extension (a paddlewheel ring's four

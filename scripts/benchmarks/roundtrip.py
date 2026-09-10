@@ -52,6 +52,7 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+from _corpus import code_version
 from _corpus import collect as _collect
 from _mapping_order import graded_indices, n_combinations
 
@@ -316,10 +317,30 @@ def roundtrip_one(
 _WORKER: dict = {}
 
 
-def _init_worker(topofile: str | None, max_rmsd: float, relax: bool) -> None:
+def _init_worker(
+    topofile: str | None,
+    max_rmsd: float,
+    relax: bool,
+    min_free_displacements: int | None = None,
+) -> None:
     _WORKER["mofgen"] = Autografs(topofile=topofile)
     _WORKER["max_rmsd"] = max_rmsd
     _WORKER["relax"] = relax
+    _set_threshold(min_free_displacements)
+
+
+def _set_threshold(min_free_displacements: int | None) -> None:
+    """Override ``alignment.MIN_FREE_DISPLACEMENTS`` in this process.
+
+    The threshold is a module constant read at build time, so it has to
+    be set in EVERY worker process (a spawned worker does not inherit
+    the parent's module state) -- the same lever the mechanism tests'
+    ``single_parameter_relaxation`` fixture pulls.
+    """
+    if min_free_displacements is not None:
+        from autografs import alignment
+
+        alignment.MIN_FREE_DISPLACEMENTS = min_free_displacements
 
 
 def _run_worker(path: str) -> tuple[str, dict]:
@@ -373,8 +394,14 @@ def run(
     topofile: str | None = None,
     n_jobs: int = 1,
     checkpoint: Path | None = None,
+    min_free_displacements: int | None = None,
 ) -> dict:
     """Round-trip every structure; returns the results payload.
+
+    ``min_free_displacements`` overrides ``alignment.MIN_FREE_DISPLACEMENTS``
+    in every worker: at 1 the relaxed arm is *unthresholded* (single-
+    parameter nets move), which is the evidence run for the shipped
+    constant of 2, not a build anyone should report.
 
     Deterministic in sorted corpus order regardless of ``n_jobs`` - the
     results are keyed by structure name, so worker completion order
@@ -395,7 +422,7 @@ def run(
             executor = ProcessPoolExecutor(
                 max_workers=n_jobs,
                 initializer=_init_worker,
-                initargs=(topofile, max_rmsd, relax_embedding),
+                initargs=(topofile, max_rmsd, relax_embedding, min_free_displacements),
             )
             with executor:
                 stream = executor.map(
@@ -406,9 +433,12 @@ def run(
                     _report(index, len(pending), name, record, handle)
         elif pending:
             if mofgen is None:
-                _init_worker(topofile, max_rmsd, relax_embedding)
+                _init_worker(
+                    topofile, max_rmsd, relax_embedding, min_free_displacements
+                )
             else:
                 _WORKER.update(mofgen=mofgen, max_rmsd=max_rmsd, relax=relax_embedding)
+                _set_threshold(min_free_displacements)
             for index, path in enumerate(pending, 1):
                 name, record = _run_worker(str(path))
                 records[name] = record
@@ -419,8 +449,10 @@ def run(
     outcomes = Counter(record["outcome"] for record in records.values())
     return {
         "benchmark": "roundtrip",
+        "code": code_version(),
         "max_rmsd": max_rmsd,
         "relax_embedding": relax_embedding,
+        "min_free_displacements": min_free_displacements,
         "n_structures": len(records),
         "outcomes": dict(sorted(outcomes.items())),
         "structures": dict(sorted(records.items())),
@@ -444,6 +476,13 @@ def main() -> None:
         action="store_true",
         help="rebuild with embedding relaxation (#174): symmetry-allowed "
         "slot displacements + anchor-direction objective",
+    )
+    parser.add_argument(
+        "--min-free-displacements",
+        type=int,
+        default=None,
+        help="override alignment.MIN_FREE_DISPLACEMENTS in every worker "
+        "(1 = unthresholded relaxation, the evidence run for the shipped 2)",
     )
     parser.add_argument(
         "--limit", type=int, default=None, help="round-trip only the first N"
@@ -475,6 +514,7 @@ def main() -> None:
         topofile=args.topofile,
         n_jobs=n_jobs,
         checkpoint=Path(args.checkpoint) if args.checkpoint else None,
+        min_free_displacements=args.min_free_displacements,
     )
     Path(args.output).write_text(json.dumps(payload, indent=1, default=str))
     print(f"\n{payload['n_structures']} structures -> {args.output}")
