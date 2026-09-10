@@ -940,6 +940,19 @@ class HelicalRun:
     axis_point: tuple[float, float, float]
     nodes: tuple[int, ...] | None = None
 
+    @property
+    def primitive_screw_order(self) -> int:
+        """Node steps for the screw to close one whole turn.
+
+        ``screw_order`` counts node slots per crystallographic period,
+        which in a centred conventional cell can span several turns: a
+        dia [110] zig-zag has four nodes at 180 degrees per period, a 2_1
+        screw. This is ``screw_order`` divided by gcd(order, turns), the
+        quantity a harvested rod's own ``screw_order`` is compared with.
+        """
+        turns = round(self.screw_order * abs(self.screw_angle) / 360.0)
+        return self.screw_order // math.gcd(self.screw_order, max(turns, 1))
+
 
 def _directed_steps(
     topology: Topology,
@@ -1016,11 +1029,31 @@ def _fit_screw(
     return angle, order, center
 
 
+#: The lattice diagonals ``helical_runs(..., diagonals=True)`` follows:
+#: every integer direction with entries in {-1, 0, 1} and more than one
+#: nonzero entry, lexicographically positive (a run and its reverse are
+#: one run). The same family the straight diagonal runs of the library
+#: fall in (<011>, <111>).
+DIAGONAL_DIRECTIONS: tuple[tuple[int, int, int], ...] = (
+    (0, 1, -1),
+    (0, 1, 1),
+    (1, -1, -1),
+    (1, -1, 0),
+    (1, -1, 1),
+    (1, 0, -1),
+    (1, 0, 1),
+    (1, 1, -1),
+    (1, 1, 0),
+    (1, 1, 1),
+)
+
+
 def helical_runs(
     topology: Topology,
     tolerance: float = 1e-2,
     angle_tolerance: float = 0.09,
     max_period: int = 16,
+    diagonals: bool = False,
 ) -> list[HelicalRun]:
     """Helical (screw) axial slot runs of a blueprint.
 
@@ -1032,6 +1065,21 @@ def helical_runs(
     constant angle per node step. In etb this finds the 3_1 metal-oxo
     channels (screw order 3, +-120 degrees); pcu and other straight
     nets yield nothing here (their runs are ``axial_runs``).
+
+    With ``diagonals=True`` the same walk is also followed down every
+    lattice diagonal in :data:`DIAGONAL_DIRECTIONS`, a run then closing
+    on a positive multiple of that diagonal. This is what finds a
+    **planar zig-zag** channel off the cell axes: dia's chains along
+    <110> alternate two tetrahedral bonds, a 180-degree screw that the
+    axis-only walk cannot see (along a cell axis every dia node has two
+    equal-advance bonds, so the walk is ambiguous). In dia's F-centred
+    conventional cell a [110] period holds four nodes, so those runs
+    report ``screw_order`` 4 at 180 degrees - two turns, a 2_1 screw by
+    :attr:`HelicalRun.primitive_screw_order`. Axis-direction runs are
+    identical with the flag on or off; it only adds diagonal ones.
+    Rod *compatibility* accepts them (``rod_fits_topology``), rod
+    *building* refuses them explicitly. Off by default so every existing
+    caller - the identifier's rod filter included - is unchanged.
 
     Parameters
     ----------
@@ -1046,6 +1094,8 @@ def helical_runs(
         angle and its whole-turn closure.
     max_period : int, optional
         Longest run period considered, in slots.
+    diagonals : bool, optional
+        Also detect runs along lattice diagonals, by default False.
 
     Returns
     -------
@@ -1062,8 +1112,22 @@ def helical_runs(
     cell, wrapped, steps = _directed_steps(topology)
     is_node = [len(slot.atoms.indices_from_symbol("X")) > 2 for slot in topology.slots]
     found: dict[tuple, HelicalRun] = {}
-    for axis_index in range(3):
-        axis_hat = cell[axis_index] / np.linalg.norm(cell[axis_index])
+    # (unit direction followed, cell axis index or None, lattice direction)
+    followed: list[tuple[np.ndarray, int | None, np.ndarray]] = [
+        (
+            cell[axis_index] / np.linalg.norm(cell[axis_index]),
+            axis_index,
+            np.eye(3, dtype=int)[axis_index],
+        )
+        for axis_index in range(3)
+    ]
+    if diagonals:
+        for diagonal in DIAGONAL_DIRECTIONS:
+            vector = np.asarray(diagonal, dtype=float) @ cell
+            followed.append(
+                (vector / np.linalg.norm(vector), None, np.asarray(diagonal, dtype=int))
+            )
+    for axis_hat, axis_index, lattice_direction in followed:
         for start in range(len(topology.slots)):
             for first, first_offset, first_disp in steps[start]:
                 advance = float(first_disp @ axis_hat)
@@ -1098,8 +1162,17 @@ def helical_runs(
                 if not closed:
                     continue
                 generator = np.round(voltage_sum).astype(int)
-                # the run must close along this single cell axis only
-                if generator[axis_index] == 0 or np.count_nonzero(generator) != 1:
+                if axis_index is not None:
+                    # the run must close along this single cell axis only
+                    if generator[axis_index] == 0 or np.count_nonzero(generator) != 1:
+                        continue
+                elif (
+                    not np.any(generator)
+                    or np.any(np.cross(generator, lattice_direction))
+                    or int(generator @ lattice_direction) <= 0
+                ):
+                    # a diagonal run closes on a positive multiple of
+                    # its own diagonal and nothing else
                     continue
                 node_positions = np.array([positions[s] for s in walk if is_node[s]])
                 fit = _fit_screw(node_positions, axis_hat, tolerance, angle_tolerance)

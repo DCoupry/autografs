@@ -378,12 +378,54 @@ pipeline relies on — the run's period is exactly the rod's length at
 *every* scale, and the run *direction* never moves, so the transverse
 frame, the screw axis and the arm embedding stay scale-invariant.
 
-Diagonal runs are always straight (a helical run is detected along one
-cell axis by construction), and 91% of them chain enough
-points-of-extension per period that no supercell is needed. The rest are
-refused: stacking periods along a diagonal is a supercell
-**transformation** — a sublattice basis — rather than the axis path's
-row scale.
+The diagonal runs `build_rod` places are always straight, and 91% of
+them chain enough points-of-extension per period that no supercell is
+needed. The rest are refused: stacking periods along a diagonal is a
+supercell **transformation** — a sublattice basis — rather than the axis
+path's row scale.
+
+#### Helical runs along a diagonal (detection only)
+
+By default `helical_runs` walks one cell axis at a time, which misses
+screw channels that run down a diagonal. `helical_runs(topology,
+diagonals=True)` also follows every lattice diagonal with entries in
+{−1, 0, 1} (`autografs.net.DIAGONAL_DIRECTIONS`): constant advance along
+the diagonal, closure on a positive multiple of it, node slots fitting a
+constant screw about a fixed axis line. Axis-direction runs are
+identical with the flag on or off.
+
+The motivating case is `dia`. Its chains along ⟨110⟩ are **planar
+zig-zags** — a 180° screw, i.e. 2₁ — that the axis walk cannot see
+(along a cell axis every dia node has two equal-advance bonds, so the
+walk is ambiguous). In dia's F-centred conventional cell a [110] period
+holds four nodes, so the run reports `screw_order` 4 at 180°, two turns;
+`HelicalRun.primitive_screw_order` (the node steps for one whole turn) is
+2, and that is what a rod's own screw order is compared with:
+
+```python
+from autografs.net import helical_runs
+from autografs.rod_build import rod_fits_topology
+
+helical_runs(mofgen.topologies["dia"])                   # []
+runs = helical_runs(mofgen.topologies["dia"], diagonals=True)
+{(r.screw_order, r.primitive_screw_order) for r in runs}  # {(4, 2)}
+rod_fits_topology(mofgen.topologies["dia"], 2, 180.0)                         # False
+rod_fits_topology(mofgen.topologies["dia"], 2, 180.0, diagonal_helices=True)  # True
+```
+
+The flag also finds `srs`'s 3₁ screws down ⟨111⟩ (six nodes over two
+turns), so a 3₁ rod becomes compatible with `srs` when it is on. Over the
+30 largest library nets the extra directions cost about 2× the axis-only
+walk (8.9 s → 18.3 s in total).
+
+This is **compatibility only**. `rod_fits_topology(...,
+diagonal_helices=True)` accepts such runs, so the identifier's rod filter
+can stop vetoing nets whose only channel is a diagonal helix (its default,
+`rod_build.DIAGONAL_HELICAL_COMPATIBILITY`, is False). `build_rod` never
+selects a diagonal helical run, and one passed explicitly as `run=` is
+refused with an `AlignmentError`: helical placement screws copies about an
+axis-parallel line, and combining that with the diagonal cell stretch has
+no validated fixture.
 
 An axis-parallel and a diagonal family cannot be mixed in one build: a
 diagonal pin stretches the whole cell along its own direction, which
