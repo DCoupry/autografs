@@ -37,9 +37,19 @@ useful output - failures are data:
 Deterministic (no sampling, sorted corpus order); machine-readable
 JSON out plus a summary table on stdout.
 
+``--max-rmsd`` is ONE threshold for both the mapping sieve and the
+build's shape gate (the census ran both at 0.5). Opt-in diagnostics, all
+off by default so records are unchanged: ``--mapping-log`` (one JSONL
+line per attempted structure x net x mapping, the attribution of the
+wrong-composition bucket), ``--save-dir``/``--save-wrongcomp`` (saved
+rebuilds), ``--bond-slack`` (perception-cap sensitivity),
+``--max-mappings-per-net`` (budget convergence), ``--names``.
+
 Usage:
     python scripts/benchmarks/roundtrip.py "corpus/*.cif" -o results.json
     python scripts/benchmarks/roundtrip.py corpus_dir -o results.json --max-rmsd 0.5
+    python scripts/benchmarks/roundtrip.py manifest.txt --names names.txt \\
+        --mapping-log maps.jsonl --save-dir runs/rt --save-wrongcomp --bond-slack 1.1
 """
 
 from __future__ import annotations
@@ -47,12 +57,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from _corpus import code_version
+from _corpus import code_version, restrict
 from _corpus import collect as _collect
 from _mapping_order import graded_indices, n_combinations
 
@@ -64,16 +75,47 @@ from embedding import bond_residuals
 from pymatgen.core.composition import Composition
 
 from autografs import Autografs
-from autografs.exceptions import AutografsError
+from autografs import deconstruct as _deconstruct
+from autografs.exceptions import AlignmentError, AutografsError, NetMismatchError
 
 # fragment-to-slot assignments tried per net candidate before giving
 # up; multi-orbit nets with many interchangeable fragments explode
 # combinatorially and a closure benchmark must terminate
 MAX_MAPPINGS_PER_NET = 16
 
+# the shipped bond-perception cap, frozen at import so --bond-slack
+# always scales THIS value and repeated in-process runs never compound
+DEFAULT_BOND_LENGTH_SLACK = _deconstruct.BOND_LENGTH_SLACK
 
-def candidate_mappings(topology, fragments: dict, max_rmsd: float | None = None):
+# error text is data in the mapping log, but a verification failure can
+# list every mismatched edge; bounded so one net cannot bloat the log
+MAPPING_LOG_ERROR_CHARS = 300
+
+
+def slot_type_label(topology, slot_type) -> str:
+    """A stable name for a slot type: its orbit's lowest slot index.
+
+    Slot types are Fragment objects with no unique name of their own;
+    the lowest member index identifies the orbit within one blueprint.
+    """
+    return str(min(topology.mappings[slot_type]))
+
+
+def candidate_mappings(
+    topology,
+    fragments: dict,
+    max_rmsd: float | None = None,
+    report: dict | None = None,
+):
     """Yield fragment-per-slot-type assignments compatible by geometry.
+
+    ``report``, when given, is filled before the first yield with what
+    the per-mapping log needs and the census never recorded: ``n_total``
+    (assignments before the budget), ``budget``, ``budget_hit`` and
+    ``blocked`` (labels of slot types nothing fits; the sieve then
+    yields nothing). With a report every slot type is sieved, so all
+    the blocked ones are named; without one the sieve stops at the first,
+    as it always has.
 
     Enumerated in graded order (see ``_mapping_order``) rather than
     ``itertools.product`` order, so the budget varies every slot type
@@ -107,6 +149,7 @@ def candidate_mappings(topology, fragments: dict, max_rmsd: float | None = None)
     slot_types = list(topology.mappings)
     threshold = {} if max_rmsd is None else {"max_rmsd": max_rmsd}
     options: list[list] = []
+    blocked: list[str] = []
     for slot_type in slot_types:
         fitting: list = [
             fragment
@@ -116,10 +159,24 @@ def candidate_mappings(topology, fragments: dict, max_rmsd: float | None = None)
         if len(slot_type.atoms.indices_from_symbol("X")) == 2:
             fitting.append(None)
         if not fitting:
-            return
+            if report is None:
+                return
+            blocked.append(slot_type_label(topology, slot_type))
         options.append(fitting)
+    if blocked:
+        report.update(  # type: ignore[union-attr]
+            n_total=0, budget=MAX_MAPPINGS_PER_NET, budget_hit=False, blocked=blocked
+        )
+        return
     sizes = [len(fitting) for fitting in options]
     total = n_combinations(sizes)
+    if report is not None:
+        report.update(
+            n_total=total,
+            budget=MAX_MAPPINGS_PER_NET,
+            budget_hit=total > MAX_MAPPINGS_PER_NET,
+            blocked=[],
+        )
     if total > MAX_MAPPINGS_PER_NET:
         print(
             f"    [!] {topology.name}: {total} compatible assignments, "
@@ -196,21 +253,88 @@ def _geometry(framework, result) -> dict:
     }
 
 
+def gate_outcome(exc: AutografsError) -> str:
+    """Which gate refused a mapping, for the per-mapping log.
+
+    The max_rmsd gate's message is the only thing telling it apart from
+    the other AlignmentErrors (arm-count and empty-slot refusals, which
+    are ``build_error``); verify_net raises NetMismatchError.
+    """
+    if isinstance(exc, NetMismatchError):
+        return "verification_failed"
+    if isinstance(exc, AlignmentError) and "exceed max_rmsd=" in str(exc):
+        return "shape_gated"
+    return "build_error"
+
+
+def _save_framework(framework, directory: Path, name: str) -> dict:
+    """``Framework.save`` to ``directory/<name>.json``; a failure is data."""
+    path = directory / f"{name}.json"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        framework.save(path)
+    except Exception as exc:  # noqa: BLE001 - a failed save must not lose the record
+        return {"save_error": f"{type(exc).__name__}: {exc}"}
+    return {"saved": str(path)}
+
+
+def _log_entry(base: dict, net: str, topology, sieve: dict, attempt, mappings) -> dict:
+    """One per-mapping log line; outcome fields are filled after the build."""
+    return {
+        **base,
+        "net": net,
+        "n_mappings_total": sieve.get("n_total"),
+        "budget": sieve.get("budget"),
+        "budget_hit": sieve.get("budget_hit"),
+        "attempt": attempt,
+        "mapping": None
+        if mappings is None
+        else {
+            slot_type_label(topology, slot_type): None if unit is None else unit.name
+            for slot_type, unit in mappings.items()
+        },
+        "blocked_slot_types": sieve.get("blocked", []),
+        "outcome": None,
+        "error": None,
+        "built_formula": None,
+        "composition": None,
+    }
+
+
 def roundtrip_one(
     mofgen: Autografs,
     source,
     max_rmsd: float,
     relax_embedding: bool = False,
     _fused=None,
+    *,
+    name: str | None = None,
+    mapping_log: list | None = None,
+    save_dir: Path | None = None,
+    save_wrongcomp: bool = False,
 ) -> dict:
     """Deconstruct one structure and attempt the verified rebuild.
 
     ``_fused`` is the internal recursion handle for the parallel-bridge
     fallback: a pre-computed fused Deconstruction to attempt instead of
     deconstructing again (and a guard against a second fallback).
+
+    ``mapping_log``, when a list, receives one dict per attempted (net,
+    mapping) and one per sieve-rejected net, so the wrong-composition
+    bucket can be attributed to capacity (``budget_hit``), gates, or
+    orbit assignment. ``save_dir`` saves the closing rebuild to
+    ``save_dir/<arm>/<name>.json`` (arm ``fixed`` or ``relaxed``) and,
+    with ``save_wrongcomp``, a ``closed_wrong_composition`` structure's
+    first verified rebuild to ``save_dir/<arm>-wrongcomp/``. None of
+    these changes the outcome; ``saved`` is recorded only when saving.
     """
     record: dict = {"outcome": None, "net": None, "tier": None, "error": None}
     t0 = time.perf_counter()
+    if name is None:
+        name = (
+            Path(source).name if isinstance(source, (str, os.PathLike)) else "structure"
+        )
+    arm = "relaxed" if relax_embedding else "fixed"
     _already_fused = _fused is not None
     if _already_fused:
         result = _fused
@@ -243,13 +367,32 @@ def roundtrip_one(
     experimental_formula = result.structure.composition.reduced_formula
     uncapped_formula, cap_formula = uncapped_composition(result)
     record["caps"] = cap_formula
+    log_base = {
+        "structure": name,
+        "arm": arm,
+        "pass": "fused" if _already_fused else "standard",
+        "tier": record["tier"],
+        "poe_merged": result.poe_merged,
+        "target_formula": experimental_formula,
+        "uncapped_target_formula": uncapped_formula,
+    }
+    wrong_framework = None
     saw_mapping = False
     saw_verified = False
     saw_uncapped = False
     for net in result.net_candidates:
         topology = mofgen.topologies[net]
-        for mappings in candidate_mappings(topology, result.fragments, max_rmsd):
+        sieve: dict | None = {} if mapping_log is not None else None
+        for attempt, mappings in enumerate(
+            candidate_mappings(topology, result.fragments, max_rmsd, sieve)
+        ):
             saw_mapping = True
+            entry: dict | None = None
+            if mapping_log is not None:
+                entry = _log_entry(
+                    log_base, net, topology, sieve or {}, attempt, mappings
+                )
+                mapping_log.append(entry)
             try:
                 framework = mofgen.build(
                     topology,
@@ -258,29 +401,60 @@ def roundtrip_one(
                     verify_net=True,
                     relax_embedding=relax_embedding,
                 )
-            except AutografsError:
+            except AutografsError as exc:
+                if entry is not None:
+                    entry["outcome"] = gate_outcome(exc)
+                    entry["error"] = f"{type(exc).__name__}: {exc}"[
+                        :MAPPING_LOG_ERROR_CHARS
+                    ]
                 continue
             saw_verified = True
             # the reduced formula is invariant to supercell choice and
             # interpenetration fold, so it compares across cells
             built_formula = framework.structure.composition.reduced_formula
+            uncapped_match = (
+                uncapped_formula is not None and built_formula == uncapped_formula
+            )
+            if entry is not None:
+                entry["outcome"] = "verified"
+                entry["built_formula"] = built_formula
+                entry["composition"] = (
+                    "match"
+                    if built_formula == experimental_formula
+                    else "uncapped"
+                    if uncapped_match
+                    else "wrong"
+                )
             if built_formula == experimental_formula:
                 record["outcome"] = "closed"
                 record["rebuilt_net"] = net
                 record.update(_geometry(framework, result))
+                if save_dir is not None:
+                    record.update(_save_framework(framework, save_dir / arm, name))
                 record["seconds"] = time.perf_counter() - t0
                 return record
-            if uncapped_formula is not None and built_formula == uncapped_formula:
+            if uncapped_match:
                 # everything but the monotopic units: no blueprint has a
                 # 1-connected slot for those, so keep looking for a full
                 # match and fall back to this if none turns up
                 saw_uncapped = True
                 record["rebuilt_net"] = net
+            elif save_dir is not None and save_wrongcomp and wrong_framework is None:
+                # right topology, wrong material: kept only to be saved
+                wrong_framework = framework
             # else: right topology, wrong material - keep trying
+        if mapping_log is not None and sieve and sieve.get("blocked"):
+            entry = _log_entry(log_base, net, topology, sieve, None, None)
+            entry["outcome"] = "sieve_rejected"
+            mapping_log.append(entry)
     if saw_uncapped:
         record["outcome"] = "closed_uncapped"
     elif saw_verified:
         record["outcome"] = "closed_wrong_composition"
+        if wrong_framework is not None and save_dir is not None:
+            record.update(
+                _save_framework(wrong_framework, save_dir / f"{arm}-wrongcomp", name)
+            )
     elif saw_mapping:
         record["outcome"] = "rebuild_failed"
     else:
@@ -303,6 +477,10 @@ def roundtrip_one(
                     max_rmsd,
                     relax_embedding,
                     _fused=fused_result,
+                    name=name,
+                    mapping_log=mapping_log,
+                    save_dir=save_dir,
+                    save_wrongcomp=save_wrongcomp,
                 )
                 if fused_record["outcome"] != "no_mapping":
                     fused_record["fused_bridges"] = fused_result.fused_bridges
@@ -322,11 +500,13 @@ def _init_worker(
     max_rmsd: float,
     relax: bool,
     min_free_displacements: int | None = None,
+    options: dict | None = None,
 ) -> None:
     _WORKER["mofgen"] = Autografs(topofile=topofile)
     _WORKER["max_rmsd"] = max_rmsd
     _WORKER["relax"] = relax
     _set_threshold(min_free_displacements)
+    _apply_options(options)
 
 
 def _set_threshold(min_free_displacements: int | None) -> None:
@@ -343,24 +523,96 @@ def _set_threshold(min_free_displacements: int | None) -> None:
         alignment.MIN_FREE_DISPLACEMENTS = min_free_displacements
 
 
+def _apply_options(options: dict | None) -> None:
+    """Install the opt-in run options in this process.
+
+    ``bond_slack`` scales the shipped ``deconstruct.BOND_LENGTH_SLACK``
+    and ``max_mappings`` replaces ``MAX_MAPPINGS_PER_NET``. Both are
+    module constants read at call time, so like the displacement
+    threshold they are set in every worker initialiser as well as the
+    parent. A key left at None touches nothing.
+    """
+    global MAX_MAPPINGS_PER_NET
+    options = dict(options or {})
+    _WORKER["options"] = options
+    if options.get("bond_slack") is not None:
+        _deconstruct.BOND_LENGTH_SLACK = (
+            DEFAULT_BOND_LENGTH_SLACK * options["bond_slack"]
+        )
+    if options.get("max_mappings") is not None:
+        MAX_MAPPINGS_PER_NET = options["max_mappings"]
+
+
+def _restore_options(previous: tuple[float, int]) -> None:
+    """Put back the constants ``_apply_options`` may have changed.
+
+    Only the parent needs this: a serial in-process run (the tests, a
+    notebook) must not leak a scaled bond cap into the next call.
+    """
+    global MAX_MAPPINGS_PER_NET
+    _deconstruct.BOND_LENGTH_SLACK, MAX_MAPPINGS_PER_NET = previous
+
+
 def _run_worker(path: str) -> tuple[str, dict]:
     """Round-trip one structure in a worker; never raises.
 
     A corpus-scale sweep must not lose 4000 results to one pathological
     CIF, and an unexpected exception is itself data - it becomes a
     ``driver_error`` outcome rather than a traceback that kills the run.
+
+    Mapping-log entries ride back on the record under ``_mapping_log``
+    and the parent pops them before the record is stored: only the
+    parent writes the log, since workers appending to one file could
+    interleave lines.
     """
     name = Path(path).name
+    options = _WORKER.get("options") or {}
+    entries: list | None = [] if options.get("mapping_log") else None
+    save_dir = options.get("save_dir")
     try:
         record = roundtrip_one(
-            _WORKER["mofgen"], path, _WORKER["max_rmsd"], _WORKER["relax"]
+            _WORKER["mofgen"],
+            path,
+            _WORKER["max_rmsd"],
+            _WORKER["relax"],
+            name=name,
+            mapping_log=entries,
+            save_dir=None if save_dir is None else Path(save_dir),
+            save_wrongcomp=bool(options.get("save_wrongcomp")),
         )
     except Exception as exc:  # noqa: BLE001 - deliberate: see docstring
         record = {
             "outcome": "driver_error",
             "error": f"{type(exc).__name__}: {exc}",
         }
+    if entries is not None:
+        record["_mapping_log"] = entries
     return name, record
+
+
+def _open_mapping_log(path: Path, done: set[str]):
+    """Open the per-mapping log so it agrees with the checkpoint.
+
+    The parent writes a structure's log lines just before its checkpoint
+    line, so a run killed between the two leaves lines for a structure
+    that will run again. On resume only lines of checkpointed structures
+    are kept (truncated lines dropped); a fresh run starts the log empty.
+    """
+    kept: list[str] = []
+    if done and path.exists():
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(entry, dict) and entry.get("structure") in done:
+                    kept.append(json.dumps(entry, default=str))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staging = path.with_name(path.name + ".tmp")
+    staging.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+    os.replace(staging, path)
+    return path.open("a", encoding="utf-8")
 
 
 def _load_checkpoint(path: Path) -> dict:
@@ -395,6 +647,12 @@ def run(
     n_jobs: int = 1,
     checkpoint: Path | None = None,
     min_free_displacements: int | None = None,
+    bond_slack: float | None = None,
+    max_mappings: int | None = None,
+    mapping_log: Path | None = None,
+    save_dir: Path | None = None,
+    save_wrongcomp: bool = False,
+    args: dict | None = None,
 ) -> dict:
     """Round-trip every structure; returns the results payload.
 
@@ -402,6 +660,15 @@ def run(
     in every worker: at 1 the relaxed arm is *unthresholded* (single-
     parameter nets move), which is the evidence run for the shipped
     constant of 2, not a build anyone should report.
+
+    Opt-in options, all off by default so the records are unchanged:
+    ``bond_slack`` multiplies the shipped ``deconstruct.BOND_LENGTH_SLACK``
+    (the bond-perception cap) in this process and every worker;
+    ``max_mappings`` replaces ``MAX_MAPPINGS_PER_NET`` (a cap-convergence
+    check); ``mapping_log`` writes one JSONL line per attempted
+    (structure, net, mapping) and per sieve-rejected net; ``save_dir`` /
+    ``save_wrongcomp`` save rebuilds (see ``roundtrip_one``). ``args`` is
+    the CLI's argument list, recorded in the header.
 
     Deterministic in sorted corpus order regardless of ``n_jobs`` - the
     results are keyed by structure name, so worker completion order
@@ -416,13 +683,43 @@ def run(
     if records:
         print(f"  resuming: {len(records)} structures already done")
     pending = [path for path in sorted(corpus) if path.name not in records]
+    options = {
+        "bond_slack": bond_slack,
+        "max_mappings": max_mappings,
+        "mapping_log": mapping_log is not None,
+        "save_dir": None if save_dir is None else str(save_dir),
+        "save_wrongcomp": save_wrongcomp,
+    }
+    previous = (_deconstruct.BOND_LENGTH_SLACK, MAX_MAPPINGS_PER_NET)
+    # the parent too: the serial path deconstructs here, and the header
+    # records the value actually in force
+    _apply_options(options)
+    header = {
+        "bond_slack_factor": bond_slack,
+        "bond_length_slack": _deconstruct.BOND_LENGTH_SLACK,
+        "max_mappings_per_net": MAX_MAPPINGS_PER_NET,
+        "mapping_log": None if mapping_log is None else str(mapping_log),
+        "save_dir": options["save_dir"],
+        "save_wrongcomp": save_wrongcomp,
+    }
     handle = checkpoint.open("a", encoding="utf-8") if checkpoint is not None else None
+    log_handle = (
+        _open_mapping_log(mapping_log, set(records))
+        if mapping_log is not None
+        else None
+    )
     try:
         if n_jobs > 1 and pending:
             executor = ProcessPoolExecutor(
                 max_workers=n_jobs,
                 initializer=_init_worker,
-                initargs=(topofile, max_rmsd, relax_embedding, min_free_displacements),
+                initargs=(
+                    topofile,
+                    max_rmsd,
+                    relax_embedding,
+                    min_free_displacements,
+                    options,
+                ),
             )
             with executor:
                 stream = executor.map(
@@ -430,11 +727,11 @@ def run(
                 )
                 for index, (name, record) in enumerate(stream, 1):
                     records[name] = record
-                    _report(index, len(pending), name, record, handle)
+                    _report(index, len(pending), name, record, handle, log_handle)
         elif pending:
             if mofgen is None:
                 _init_worker(
-                    topofile, max_rmsd, relax_embedding, min_free_displacements
+                    topofile, max_rmsd, relax_embedding, min_free_displacements, options
                 )
             else:
                 _WORKER.update(mofgen=mofgen, max_rmsd=max_rmsd, relax=relax_embedding)
@@ -442,24 +739,37 @@ def run(
             for index, path in enumerate(pending, 1):
                 name, record = _run_worker(str(path))
                 records[name] = record
-                _report(index, len(pending), name, record, handle)
+                _report(index, len(pending), name, record, handle, log_handle)
     finally:
-        if handle is not None:
-            handle.close()
+        for open_handle in (handle, log_handle):
+            if open_handle is not None:
+                open_handle.close()
+        _restore_options(previous)
     outcomes = Counter(record["outcome"] for record in records.values())
     return {
         "benchmark": "roundtrip",
         "code": code_version(),
+        "args": args,
         "max_rmsd": max_rmsd,
         "relax_embedding": relax_embedding,
         "min_free_displacements": min_free_displacements,
+        **header,
         "n_structures": len(records),
         "outcomes": dict(sorted(outcomes.items())),
         "structures": dict(sorted(records.items())),
     }
 
 
-def _report(index: int, total: int, name: str, record: dict, handle) -> None:
+def _report(
+    index: int, total: int, name: str, record: dict, handle, log_handle=None
+) -> None:
+    # popped before the record is stored or checkpointed: the log lines
+    # are a separate file, and the record must stay exactly as without it
+    entries = record.pop("_mapping_log", None)
+    if log_handle is not None and entries:
+        for entry in entries:
+            log_handle.write(json.dumps(entry, default=str) + "\n")
+        log_handle.flush()
     print(f"  [{index}/{total}] {name:<40} {record['outcome']}", flush=True)
     if handle is not None:
         handle.write(json.dumps({"name": name, "record": record}) + "\n")
@@ -499,9 +809,56 @@ def main() -> None:
         help="JSONL file of finished structures; resumes from it if present",
     )
     parser.add_argument("--topofile", default=None, help="topology library override")
+    parser.add_argument(
+        "--names",
+        default=None,
+        help="file of structure names (census record keys or their stems), one "
+        "per line: round-trip only those (applied before --limit)",
+    )
+    parser.add_argument(
+        "--bond-slack",
+        type=float,
+        default=None,
+        metavar="FACTOR",
+        help="multiply deconstruct.BOND_LENGTH_SLACK (the bond-perception cap, "
+        f"shipped {DEFAULT_BOND_LENGTH_SLACK}) by FACTOR in this process and "
+        "every worker; recorded in the header",
+    )
+    parser.add_argument(
+        "--max-mappings-per-net",
+        type=int,
+        default=None,
+        help=f"mapping budget per net candidate (default {MAX_MAPPINGS_PER_NET}); "
+        "raise it for a cap-convergence check",
+    )
+    parser.add_argument(
+        "--mapping-log",
+        default=None,
+        metavar="PATH",
+        help="JSONL, one line per attempted (structure, net, mapping) and per "
+        "sieve-rejected net: tier, mapping, gate outcome, built vs target "
+        "formula, budget hit, mappings before sampling",
+    )
+    parser.add_argument(
+        "--save-dir",
+        default=None,
+        metavar="DIR",
+        help="Framework.save every closed rebuild to DIR/<arm>/<structure>.json "
+        "(arm fixed or relaxed)",
+    )
+    parser.add_argument(
+        "--save-wrongcomp",
+        action="store_true",
+        help="with --save-dir, also save each closed_wrong_composition "
+        "structure's first verified rebuild under DIR/<arm>-wrongcomp/",
+    )
     args = parser.parse_args()
+    if args.save_wrongcomp and args.save_dir is None:
+        parser.error("--save-wrongcomp needs --save-dir")
 
     corpus = _collect(args.corpus)
+    if args.names is not None:
+        corpus = restrict(corpus, args.names)
     if args.limit is not None:
         corpus = corpus[: args.limit]
     if not corpus:
@@ -515,6 +872,12 @@ def main() -> None:
         n_jobs=n_jobs,
         checkpoint=Path(args.checkpoint) if args.checkpoint else None,
         min_free_displacements=args.min_free_displacements,
+        bond_slack=args.bond_slack,
+        max_mappings=args.max_mappings_per_net,
+        mapping_log=Path(args.mapping_log) if args.mapping_log else None,
+        save_dir=Path(args.save_dir) if args.save_dir else None,
+        save_wrongcomp=args.save_wrongcomp,
+        args={"argv": sys.argv[1:], **vars(args)},
     )
     Path(args.output).write_text(json.dumps(payload, indent=1, default=str))
     print(f"\n{payload['n_structures']} structures -> {args.output}")

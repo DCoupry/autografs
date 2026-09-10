@@ -42,6 +42,27 @@ def collect(spec: str) -> list[Path]:
     return [path]
 
 
+def read_names(path: str | Path) -> set[str]:
+    """Structure names listed one per line (blank and ``#`` lines skipped)."""
+    return {
+        line.strip()
+        for line in Path(path).read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+
+
+def restrict(corpus: list[Path], names_file: str | Path) -> list[Path]:
+    """Keep only the structures a ``--names`` file lists.
+
+    A name matches a path's file name (the census record key, e.g.
+    ``ABC_ASR_pacman.cif``) or its stem, so a list copied from a
+    results file and one written by hand both work. Order is the
+    corpus's own (sorted), not the file's.
+    """
+    names = read_names(names_file)
+    return [path for path in corpus if path.name in names or path.stem in names]
+
+
 def code_version() -> str | None:
     """The commit the driver is running under, for the output header.
 
