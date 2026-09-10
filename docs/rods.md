@@ -422,10 +422,10 @@ This is **compatibility only**. `rod_fits_topology(...,
 diagonal_helices=True)` accepts such runs, so the identifier's rod filter
 can stop vetoing nets whose only channel is a diagonal helix (its default,
 `rod_build.DIAGONAL_HELICAL_COMPATIBILITY`, is False). `build_rod` never
-selects a diagonal helical run, and one passed explicitly as `run=` is
-refused with an `AlignmentError`: helical placement screws copies about an
-axis-parallel line, and combining that with the diagonal cell stretch has
-no validated fixture.
+selects a diagonal helical run itself, but it builds one passed explicitly
+as `run=`: the rod self-template injects exactly such runs when a rod's
+axis is a lattice diagonal of its P1 cell, and net verification checks
+those builds.
 
 An axis-parallel and a diagonal family cannot be mixed in one build: a
 diagonal pin stretches the whole cell along its own direction, which

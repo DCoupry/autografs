@@ -170,8 +170,13 @@ class TestDiagonalCompatibility:
             )
 
 
-class TestDiagonalBuildRefusal:
-    def test_build_refuses_a_diagonal_helical_run(self, library, mofgen):
+class TestDiagonalBuild:
+    def test_injected_diagonal_helical_run_is_not_refused(self, library, mofgen):
+        # The rod self-template injects runs along lattice diagonals of its
+        # P1 cell, and those builds close and verify. An explicit refusal of
+        # the direction itself rejected 17 such corpus structures, so the
+        # builder must not refuse a diagonal helical run passed as run=
+        # (it may still fail on this synthetic fixture for other reasons).
         from autografs.exceptions import AlignmentError
         from autografs.net import helical_runs
         from autografs.rod_build import build_rod_framework
@@ -180,8 +185,10 @@ class TestDiagonalBuildRefusal:
         assert rod.repeat.screw_order == 2
         dia = library["dia"]
         run = helical_runs(dia, diagonals=True)[0]
-        with pytest.raises(AlignmentError, match="lattice diagonal"):
+        try:
             build_rod_framework(dia, rod, {}, run=run)
+        except AlignmentError as error:
+            assert "follows a lattice diagonal" not in str(error)
 
     def test_selection_never_picks_a_diagonal_helix(self, library, mofgen):
         # build_rod's own run selection keeps the axis-only detector, so a

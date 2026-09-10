@@ -1827,8 +1827,9 @@ def rod_fits_topology(
     (``helical_runs(..., diagonals=True)``), matched on
     ``primitive_screw_order`` because a centred cell's diagonal period
     can hold several turns (dia's [110] zig-zag: four nodes at 180
-    degrees, a 2_1 screw). This is compatibility only: ``build_rod``
-    refuses a diagonal helical run explicitly.
+    degrees, a 2_1 screw). This is compatibility only: ``build_rod``'s
+    own run selection never picks a diagonal helical run, though it builds
+    one passed as ``run=``.
     """
     if diagonal_helices is None:
         diagonal_helices = DIAGONAL_HELICAL_COMPATIBILITY
@@ -2065,18 +2066,11 @@ def build_rod_framework(
         # (#173). Which it is decides how the period enters the cell;
         # see _RodBuild.cell.
         axis_index, multiple = _run_axis(a_run)
-        if isinstance(a_run, HelicalRun) and axis_index is None:
-            # detected for compatibility only (helical_runs(...,
-            # diagonals=True)): the helical placement screws copies about
-            # an axis line and its diagonal pin would stretch the cell
-            # along that same line, a combination no fixture validates
-            raise AlignmentError(
-                f"Helical run {a_run.direction} of {topology.name!r} follows "
-                "a lattice diagonal. Diagonal helical runs are detected for "
-                "rod compatibility (rod_fits_topology) but rod building does "
-                "not place a screw along a diagonal; only straight diagonal "
-                "runs and axis-parallel helical runs are built."
-            )
+        # A helical run along a lattice diagonal is never *selected* here
+        # (_select_runs walks cell axes only), but one passed as ``run=`` is
+        # built: the rod self-template injects exactly such runs when a
+        # rod's axis is a diagonal of its P1 cell, and net verification
+        # checks the result.
         if not isinstance(a_run, HelicalRun):
             if any(other.direction != a_run.direction for other in runs):
                 raise AlignmentError(
