@@ -204,6 +204,44 @@ def _refine_cell_only(plan, x0):
     return np.concatenate([result.x, zeros])
 
 
+def _equal_budget_control(plan, fixed_parameters):
+    """The fixed-slot solution restarted on the closure-only budget.
+
+    Diagnostic only (round-6 review, B2). The closure-only candidate
+    differs from the fixed-slot reference in two ways at once: it frees
+    the slot displacements, AND it is a second Nelder-Mead leg from a
+    fresh simplex with a larger iteration budget. This control keeps the
+    second and drops the first - the same start (the fixed-slot
+    endpoint), the same re-seeded simplex restricted to the cell block,
+    the same ``maxiter``, every displacement pinned at zero - so a
+    closure-only gain the control also reaches is the restart, not the
+    freedom.
+    """
+    n_cell = plan.cell_param.n_free
+    zeros = np.zeros(plan.n_slot_free)
+    start = np.asarray(fixed_parameters, dtype=float)
+    # equal budget: maxiter counted over the FULL relaxed parameter set,
+    # exactly as the closure-only candidate's _refine counts it
+    options = _nm_options(n_cell + plan.n_slot_free)
+    simplex = _displacement_simplex(plan, start)
+    if simplex is not None:
+        # vertices 0..n_cell are the start and its cell-block steps; their
+        # cell coordinates are the closure-only candidate's own simplex
+        # with the displacement vertices dropped
+        options["initial_simplex"] = simplex[: n_cell + 1, :n_cell]
+
+    def objective(cell_free: np.ndarray) -> float:
+        return float(plan.closure_residual(np.concatenate([cell_free, zeros])))
+
+    result = minimize(objective, start[:n_cell], method="Nelder-Mead", options=options)
+    return np.concatenate([result.x, zeros])
+
+
+#: ``equal_budget_control`` value that also KEEPS the control solution
+#: (the build the relax-vs-crystal benchmark needs as its third arm).
+EQUAL_BUDGET_KEEP = "keep"
+
+
 def build_framework(
     topology: Topology,
     mappings: dict[int, Fragment],
@@ -218,6 +256,7 @@ def build_framework(
     strict: bool = False,
     bond_target_scale: float = 1.0,
     relieve: bool = False,
+    equal_budget_control: bool | str = False,
 ) -> Framework:
     """Build one framework from validated slot-index mappings.
 
@@ -255,6 +294,9 @@ def build_framework(
         Closure gate; see Autografs.build.
     strict : bool, optional
         Refuse structures that are not usable; see Autografs.build. Off by default.
+    equal_budget_control : bool or "keep", optional
+        Diagnostic for embedding relaxation; see Autografs.build. Off by
+        default.
 
     Returns
     -------
@@ -262,6 +304,14 @@ def build_framework(
         The built framework.
     """
     t0 = time.time()
+    if equal_budget_control not in (False, True, EQUAL_BUDGET_KEEP):
+        raise ValueError(
+            f"equal_budget_control must be False, True or {EQUAL_BUDGET_KEEP!r}, "
+            f"not {equal_budget_control!r}."
+        )
+    if equal_budget_control and not relax_embedding:
+        # a diagnostic that silently does nothing reads as a measurement
+        raise ValueError("equal_budget_control needs relax_embedding=True.")
     if strict:
         # strict turns the existing gates on together rather than
         # introducing new ones, and never overrides a threshold the
@@ -351,6 +401,17 @@ def build_framework(
                 "kept": kept,
                 "closure_scores": {name: worst for name, _, worst in scored},
             }
+            if equal_budget_control:
+                # scored AFTER the guard has decided, and outside its
+                # candidate list, so the kept solution is untouched unless
+                # the caller asked to keep the control explicitly
+                control = _equal_budget_control(plan, fixed_parameters)
+                relaxation_report["closure_scores"]["equal-budget-control"] = float(
+                    plan.closure_deviations(control).max()
+                )
+                if equal_budget_control == EQUAL_BUDGET_KEEP:
+                    best_parameters = control
+                    relaxation_report["kept"] = "equal-budget-control"
     else:
         if verbose:
             logger.info("\t[x] No cell refinement performed.")
@@ -934,6 +995,7 @@ class Autografs:
         strict: bool = False,
         bond_target_scale: float = 1.0,
         relieve: bool = False,
+        equal_budget_control: bool | str = False,
     ) -> Framework:
         """
         Generates a framework from a mapping of SBU to topology slots.
@@ -1057,6 +1119,21 @@ class Autografs:
             checks as a report instead of an exception, and
             ``Autografs.assess()`` to judge a combination *before*
             spending the build.
+        equal_budget_control : bool or "keep", optional
+            Diagnostic for ``relax_embedding`` (which it requires). The
+            closure-only guard candidate differs from the fixed-slot
+            reference twice over: it frees the slot displacements AND
+            restarts Nelder-Mead from the fixed-slot endpoint with a
+            re-seeded simplex and a larger iteration budget. True
+            additionally runs that restart with the displacements pinned
+            at zero - same start, same simplex (cell block), same
+            ``maxiter`` - and records its worst-bond score as
+            ``closure_scores["equal-budget-control"]`` in the
+            ``relaxation`` graph marker; the kept solution is unchanged.
+            ``"keep"`` also returns the control solution as the build
+            (marker ``kept="equal-budget-control"``), for benchmarks that
+            need it as an arm. Nothing is computed on a blueprint with
+            no effective freedom. False by default.
 
         Returns
         -------
@@ -1116,6 +1193,7 @@ class Autografs:
             strict=strict,
             bond_target_scale=bond_target_scale,
             relieve=relieve,
+            equal_budget_control=equal_budget_control,
         )
 
     def build_relaxed(
