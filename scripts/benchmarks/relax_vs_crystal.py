@@ -538,15 +538,20 @@ def run(
     handle = checkpoint.open("a", encoding="utf-8") if checkpoint else None
     try:
         if n_jobs > 1 and todo:
-            from concurrent.futures import ProcessPoolExecutor
+            from concurrent.futures import ProcessPoolExecutor, as_completed
 
+            # results are taken as they complete, not in submission order:
+            # a relaxation runs for hours, and an ordered map holds every
+            # finished record behind the slowest one, unwritten, so a killed
+            # run loses them all (measured: 3 of 123 checkpointed after 2 h)
             with ProcessPoolExecutor(
                 max_workers=n_jobs,
                 initializer=_init_worker,
                 initargs=(topofile, census, options),
             ) as pool:
-                stream = pool.map(_run_worker, [str(p) for p in todo], chunksize=1)
-                for index, (name, record) in enumerate(stream, 1):
+                futures = [pool.submit(_run_worker, str(p)) for p in todo]
+                for index, future in enumerate(as_completed(futures), 1):
+                    name, record = future.result()
                     records[name] = record
                     _report(index, len(todo), name, record, handle)
         else:
