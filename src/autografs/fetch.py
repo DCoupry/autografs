@@ -112,9 +112,15 @@ EPINET_SOURCE = Source(
         "use of it - including any topology library this tool converts\n"
         "it into - must stay non-commercial and credit EPINET, and a\n"
         "shared derived copy must carry the same license. AuToGraFS\n"
-        "itself ships nothing derived from EPINET. Published work\n"
-        "should cite EPINET; see https://epinet.anu.edu.au and the DOI\n"
-        "above for the terms and the preferred citation."
+        "itself ships nothing derived from EPINET. Converted nets keep\n"
+        "their EPINET sqcN names, as the EPINET authors ask, so they stay\n"
+        "cross-referenced with earlier uses. Published work should cite\n"
+        "the dataset DOI above and the EPINET papers:\n"
+        "  S. J. Ramsden, V. Robins, S. T. Hyde, Acta Cryst. A 65, 81-108\n"
+        "  (2009), doi:10.1107/S0108767308040592;\n"
+        "  V. Robins, S. J. Ramsden, O. Delgado-Friedrichs, 'Twenty years\n"
+        "  of the EPINET database', Interface Focus 16, 20250087 (2026),\n"
+        "  doi:10.1098/rsfs.2025.0087."
     ),
 )
 

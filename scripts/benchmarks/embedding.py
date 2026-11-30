@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import time
@@ -190,8 +191,9 @@ def real_centers(result) -> dict[int, np.ndarray]:
 
     Hydrogens are left out: they hang off a linker asymmetrically and
     would shift its centre away from the ring the blueprint slot sits
-    on. Each unit is unwrapped onto its own first atom before
-    averaging, so a unit straddling a cell boundary keeps its shape,
+    on. Each unit is unwrapped onto its own first heavy atom (its
+    first atom when it has none) before averaging, so a unit
+    straddling a cell boundary keeps its shape,
     then the centroid is wrapped back into the home cell - the gauge
     ``deconstruct`` measured the quotient voltages in, so a centre and
     a voltage compose into the right periodic image.
@@ -216,7 +218,7 @@ def recipe_centers(result) -> dict[int, np.ndarray] | None:
     ``Deconstruction.blueprint.centers``: each unit unwrapped along its
     own bond graph and shifted by the same home image ``deconstruct``
     measured every voltage against. ``real_centers`` instead unwraps a
-    unit onto its first atom by minimum image, which breaks for a unit
+    unit onto its first heavy atom by minimum image, which breaks for a unit
     reaching more than half a cell from that atom; measured on CoRE MOF
     2025 c8ce01524d2 (kgd), a Cd node centre moved 0.857 of b and the
     contracted reduced lengths went from 1.07-1.30 to 0.78-2.32. Opt-in
@@ -545,8 +547,15 @@ def _crystal_system(number: int | None) -> str:
 
 
 def _stats(values: list[float]) -> dict:
-    ordered = sorted(values)
+    # NaN has no order: sorted() leaves it wherever it stood and every
+    # quantile read off the list is then arbitrary. Drop non-finite
+    # values and say how many there were.
+    ordered = sorted(v for v in values if math.isfinite(v))
+    dropped = len(values) - len(ordered)
+    if not ordered:
+        return {"n": 0, "n_nonfinite": dropped}
     return {
+        **({"n_nonfinite": dropped} if dropped else {}),
         "n": len(ordered),
         "min": ordered[0],
         "median": statistics.median(ordered),

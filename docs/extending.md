@@ -118,6 +118,20 @@ The release is CC BY-NC-SA 4.0: the converted library is for non-commercial
 use, and sharing it requires crediting EPINET and keeping the same license.
 AuToGraFS bundles nothing derived from EPINET.
 
+Converted nets keep their EPINET `sqcN` names. The EPINET authors ask for
+exactly that, so a net stays cross-referenced with its earlier uses and
+citations; do not rename them. Work that uses these nets should cite the
+dataset release ([doi:10.25911/hq20-mj54](https://doi.org/10.25911/hq20-mj54))
+and the EPINET papers:
+
+- S. J. Ramsden, V. Robins, S. T. Hyde, "Three-dimensional Euclidean nets
+  from two-dimensional hyperbolic tilings: kaleidoscopic examples",
+  *Acta Cryst. A* **65**, 81–108 (2009),
+  [doi:10.1107/S0108767308040592](https://doi.org/10.1107/S0108767308040592).
+- V. Robins, S. J. Ramsden, O. Delgado-Friedrichs, "Twenty years of the
+  EPINET database", *Interface Focus* **16**, 20250087 (2026),
+  [doi:10.1098/rsfs.2025.0087](https://doi.org/10.1098/rsfs.2025.0087).
+
 Programmatic (de)serialization lives in `autografs.topology_io`:
 
 ```python

@@ -118,7 +118,11 @@ def _lateral_candidates(result) -> list:
 
 
 def _is_diagonal_helical(run) -> bool:
-    """A helical run along a lattice diagonal (detected, never built)."""
+    """A helical run along a lattice diagonal.
+
+    ``build_rod`` never selects one on its own but builds one passed as
+    ``run=``, which is how this driver hands it over.
+    """
     return isinstance(run, HelicalRun) and sum(1 for v in run.direction if v) > 1
 
 
@@ -199,8 +203,9 @@ def rodtrip_one(
         if not runs:
             continue
         saw_run = True
-        # a net whose only runs are diagonal helices: hand the run to the
-        # builder so its explicit refusal is what the record carries
+        # a net whose only runs are diagonal helices: the builder never
+        # selects such a run itself, so hand it over explicitly and let the
+        # ordinary gates decide the outcome
         diagonal_run = runs[0] if all(_is_diagonal_helical(r) for r in runs) else None
         if diagonal_run is not None:
             record.setdefault("diagonal_helical_nets", []).append(net)
