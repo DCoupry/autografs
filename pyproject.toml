@@ -86,8 +86,6 @@ include = [
     "scripts",
     "README.md",
     "LICENSE.txt",
-    "COPYING",
-    "COPYING.LESSER",
 ]
 
 [tool.pytest.ini_options]
