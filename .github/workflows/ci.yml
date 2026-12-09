@@ -70,6 +70,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
 
+      # The package ships no net data, and this workflow downloads none:
+      # tests that need the full RCSR library skip here. The whole user
+      # path (fetch, accept, convert, full suite) runs in library.yml, by
+      # hand with an explicit acceptance and on every release.
       - name: Run tests with pytest
         run: |
           pytest tests/ -v --cov=src/autografs --cov-report=xml --cov-report=term

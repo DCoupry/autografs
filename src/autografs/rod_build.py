@@ -1793,7 +1793,20 @@ def _select_runs(
     return [runs[0]]
 
 
-def rod_fits_topology(topology: Topology, screw_order: int, screw_angle: float) -> bool:
+#: Default for ``rod_fits_topology(..., diagonal_helices=None)``. False
+#: keeps the identifier's rod filter exactly as before (#214); a driver
+#: measuring the diagonal extension (``rodtrip.py --diagonal-helices``)
+#: sets it in its worker processes, since ``deconstruct`` calls the
+#: predicate without the keyword.
+DIAGONAL_HELICAL_COMPATIBILITY = False
+
+
+def rod_fits_topology(
+    topology: Topology,
+    screw_order: int,
+    screw_angle: float,
+    diagonal_helices: bool | None = None,
+) -> bool:
     """Can a rod with this screw occupy any slot run of this blueprint?
 
     The compatibility test ``_select_runs`` applies, exposed so that
@@ -1808,10 +1821,24 @@ def rod_fits_topology(topology: Topology, screw_order: int, screw_angle: float) 
     Returns True when at least one run could host the rod. It is a
     necessary condition, not a sufficient one - closure and contact
     still gate the build.
+
+    ``diagonal_helices`` (None reads :data:`DIAGONAL_HELICAL_COMPATIBILITY`)
+    also accepts helical runs along a lattice diagonal
+    (``helical_runs(..., diagonals=True)``), matched on
+    ``primitive_screw_order`` because a centred cell's diagonal period
+    can hold several turns (dia's [110] zig-zag: four nodes at 180
+    degrees, a 2_1 screw). This is compatibility only: ``build_rod``'s
+    own run selection never picks a diagonal helical run, though it builds
+    one passed as ``run=``.
     """
+    if diagonal_helices is None:
+        diagonal_helices = DIAGONAL_HELICAL_COMPATIBILITY
     if screw_order > 1:
-        for candidate in helical_runs(topology):
-            if candidate.screw_order != screw_order:
+        for candidate in helical_runs(topology, diagonals=diagonal_helices):
+            if _run_axis(candidate)[0] is None:
+                if candidate.primitive_screw_order != screw_order:
+                    continue
+            elif candidate.screw_order != screw_order:
                 continue
             if abs(abs(candidate.screw_angle) - abs(screw_angle)) <= 5.0:
                 return True
@@ -2039,6 +2066,11 @@ def build_rod_framework(
         # (#173). Which it is decides how the period enters the cell;
         # see _RodBuild.cell.
         axis_index, multiple = _run_axis(a_run)
+        # A helical run along a lattice diagonal is never *selected* here
+        # (_select_runs walks cell axes only), but one passed as ``run=`` is
+        # built: the rod self-template injects exactly such runs when a
+        # rod's axis is a diagonal of its P1 cell, and net verification
+        # checks the result.
         if not isinstance(a_run, HelicalRun):
             if any(other.direction != a_run.direction for other in runs):
                 raise AlignmentError(

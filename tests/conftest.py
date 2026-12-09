@@ -4,8 +4,6 @@ Pytest configuration and shared fixtures for AuToGraFS tests.
 This module provides shared fixtures and configuration for all test modules.
 """
 
-import os
-
 import pytest
 
 # =============================================================================
@@ -156,16 +154,42 @@ def simple_topology(linear_fragment):
     return Topology(name="test_topo", slots=[frag1, frag2], cell=cell)
 
 
+def _skip_without_library(phase):
+    """Turn "no topology library installed" into a skip, in any phase.
+
+    The wheel ships no net data, so a machine that has not run
+    ``autografs-topologies --use_rcsr`` cannot run the tests that load
+    the full library. That is a missing prerequisite, not a failure.
+    """
+    from autografs.exceptions import MissingLibraryError
+
+    try:
+        return (yield)
+    except MissingLibraryError:
+        pytest.skip(
+            f"{phase}: requires the installed topology library "
+            "(autografs-topologies --use_rcsr)"
+        )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item):
+    return (yield from _skip_without_library("setup"))
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item):
+    return (yield from _skip_without_library("call"))
+
+
 def _topology_library_path():
     """Path of the default topology library, or None if absent."""
-    import autografs.data
+    from autografs.topology_io import default_library_path
 
-    data_dir = autografs.data.__path__[0]
-    for name in ("topologies.json.gz", "topologies.pkl"):
-        path = os.path.join(data_dir, name)
-        if os.path.exists(path):
-            return path
-    return None
+    # the wheel ships no net data; the library is whatever
+    # ``autografs-topologies`` installed on this machine
+    path = default_library_path()
+    return str(path) if path.exists() else None
 
 
 @pytest.fixture

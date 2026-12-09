@@ -25,6 +25,23 @@ Protocol (per structure, first N of the corpus manifest):
 The pinned stratum (no effective displacement freedom) must come out
 byte-identical across arms; it is the measurement's internal check.
 
+Round-7 additions (round-6 review B2/B9; all additive, the per-arm values
+the sweep always recorded are unchanged):
+
+* every arm records the full ``bond_residual`` cell (median, max, n_bonds)
+  and the guard's per-candidate ``closure_scores``, so no table cell has
+  to be transcribed or left empty;
+* ``--test-nets pts,tbo`` also builds the shipped library's shape-
+  mismatched test nets the way ``tests/test_relax_embedding.py`` does
+  (first compatible SBU per slot type, ``max_rmsd=1.0``, shipped library)
+  and records each arm's relaxed/fixed cell-volume ratio - the numbers
+  behind the "pts x2.9, tbo x2.3" statements. Off by default;
+* ``--names FILE`` restricts the corpus to listed structure names (a
+  held-out split); ``--write-heldout FILE`` writes one: census-closed
+  structures outside the first ``--limit`` manifest entries whose net
+  does not occur among the closed structures inside them;
+* the output carries a header with ``git describe`` and the arguments.
+
 Usage:
     python scripts/benchmarks/calibrate_direction_weight.py \
         research/paper/data/corpus-2025-files.txt --limit 600 \
@@ -45,6 +62,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _corpus import code_version  # noqa: E402
 from _corpus import collect as _collect  # noqa: E402
 from embedding import bond_residuals  # noqa: E402
 from roundtrip import candidate_mappings  # noqa: E402
@@ -58,7 +76,17 @@ from autografs.exceptions import AutografsError  # noqa: E402
 # direction terms bite harder, so the optimum may sit below the old one
 WEIGHTS = (0.1, 0.25, 0.5, 1.0, 2.0)
 
+REPO = Path(__file__).resolve().parents[2]
+DATA = REPO / "research" / "paper" / "data"
+
 _WORKER: dict = {}
+
+
+def arm_specs() -> list[tuple[str, float, bool]]:
+    """(label, direction weight, seed main solve) for every relaxed arm."""
+    return [("unseeded-0.5", 0.5, False)] + [
+        (f"seeded-{weight}", weight, True) for weight in WEIGHTS
+    ]
 
 
 @contextmanager
@@ -81,12 +109,105 @@ def _metrics(framework, result) -> dict:
     experimental = result.structure
     fold = result.n_periodic_components
     marker = framework.graph.graph.get("relaxation") or {}
+    residuals = bond_residuals(framework)
     return {
         "volume_ratio": (built.volume / len(built))
         / (experimental.volume / len(experimental) * fold),
-        "worst_bond": (bond_residuals(framework) or {}).get("max"),
+        "worst_bond": (residuals or {}).get("max"),
         "n_slot_free": marker.get("n_slot_free"),
         "kept": marker.get("kept"),
+        # the full bond-residual cell and the guard's candidate scores:
+        # the transcribed table left four of six residual cells empty
+        "bond_residual": residuals,
+        "closure_scores": marker.get("closure_scores"),
+    }
+
+
+def library_net_volume_ratios(nets: list[str], max_rmsd: float = 1.0) -> dict:
+    """Relaxed/fixed cell-volume ratio per arm on library test nets.
+
+    Built exactly as ``tests/test_relax_embedding.py`` builds its
+    shape-mismatched fixtures (shipped library, first compatible SBU per
+    slot type, ``max_rmsd=1.0``) - the source of the pts/tbo inflation
+    figures, measured per arm rather than quoted.
+    """
+    library = Autografs()
+    out: dict = {}
+    for net in nets:
+        entry: dict = {}
+        out[net] = entry
+        topology = library.topologies[net]
+        units = library.list_building_units(sieve=net)
+        if not all(units.get(key) for key in topology.mappings):
+            entry["skipped"] = "no compatible SBU for every slot type"
+            continue
+        mappings = {key: options[0] for key, options in units.items()}
+        entry["mapping"] = {
+            str(min(topology.mappings[key])): getattr(sbu, "name", None)
+            for key, sbu in mappings.items()
+        }
+        try:
+            fixed = library.build(topology, mappings=dict(mappings), max_rmsd=max_rmsd)
+        except AutografsError as exc:
+            entry["error"] = f"{type(exc).__name__}: {exc}"
+            continue
+        entry["fixed"] = {
+            "volume": fixed.structure.volume,
+            "bond_residual": bond_residuals(fixed),
+        }
+        for label, weight, seed_main in arm_specs():
+            with _arm(weight, seed_main):
+                try:
+                    relaxed = library.build(
+                        topology,
+                        mappings=dict(mappings),
+                        max_rmsd=max_rmsd,
+                        relax_embedding=True,
+                    )
+                except AutografsError as exc:
+                    entry[label] = {"error": f"{type(exc).__name__}: {exc}"}
+                    continue
+            marker = relaxed.graph.graph.get("relaxation") or {}
+            entry[label] = {
+                "volume_ratio_vs_fixed": relaxed.structure.volume
+                / fixed.structure.volume,
+                "bond_residual": bond_residuals(relaxed),
+                "n_slot_free": marker.get("n_slot_free"),
+                "kept": marker.get("kept"),
+                "closure_scores": marker.get("closure_scores"),
+            }
+        print(
+            f"test net {net}: "
+            + ", ".join(
+                f"{label} x{entry[label]['volume_ratio_vs_fixed']:.2f}"
+                for label, _, _ in arm_specs()
+                if "volume_ratio_vs_fixed" in entry.get(label, {})
+            ),
+            flush=True,
+        )
+    return out
+
+
+def heldout_names(corpus: list[Path], census: dict, n_calibration: int) -> dict:
+    """Census-closed structures outside the calibration prefix, split by net.
+
+    ``corpus`` is the manifest in its own order (the sweep calibrates on
+    its first ``n_calibration`` entries); ``census`` the ``structures`` of
+    a round-trip payload. Returns both the structure-disjoint and the
+    net-disjoint held-out lists.
+    """
+    prefix = {path.name for path in corpus[:n_calibration]}
+    closed = {
+        name: record.get("rebuilt_net")
+        for name, record in census.items()
+        if record.get("outcome") == "closed"
+    }
+    calibration_nets = {net for name, net in closed.items() if name in prefix}
+    outside = sorted(name for name in closed if name not in prefix)
+    return {
+        "calibration_nets": sorted(n for n in calibration_nets if n),
+        "structure_disjoint": outside,
+        "net_disjoint": [n for n in outside if closed[n] not in calibration_nets],
     }
 
 
@@ -152,9 +273,8 @@ def calibrate_one(mofgen: Autografs, path: Path, max_rmsd: float) -> dict:
         record["arms"][label] = _metrics(framework, result)
 
     topology = mofgen.topologies[net]
-    relaxed_arm("unseeded-0.5", 0.5, seed_main=False)
-    for weight in WEIGHTS:
-        relaxed_arm(f"seeded-{weight}", weight, seed_main=True)
+    for label, weight, seed_main in arm_specs():
+        relaxed_arm(label, weight, seed_main=seed_main)
     record["seconds"] = time.perf_counter() - start
     return record
 
@@ -183,6 +303,8 @@ def run(
     topofile: str | None = None,
     n_jobs: int = 1,
     checkpoint: Path | None = None,
+    test_nets: list[str] | None = None,
+    header: dict | None = None,
 ) -> dict:
     records: dict[str, dict] = {}
     if checkpoint and checkpoint.exists():
@@ -216,7 +338,7 @@ def run(
     finally:
         if handle:
             handle.close()
-    return {
+    payload = {
         "benchmark": "direction-weight-calibration-seeded",
         "corpus_note": "first N structures of the CoRE MOF 2025 manifest",
         "weights": list(WEIGHTS),
@@ -225,6 +347,11 @@ def run(
         "outcomes": dict(Counter(r["outcome"] for r in records.values())),
         "structures": records,
     }
+    if header:
+        payload = {**header, **payload}
+    if test_nets:
+        payload["test_nets"] = library_net_volume_ratios(test_nets)
+    return payload
 
 
 def _report(index: int, total: int, name: str, record: dict, handle) -> None:
@@ -243,20 +370,72 @@ def main() -> None:
     parser.add_argument("--n-jobs", type=int, default=1)
     parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--topofile", default=None)
+    parser.add_argument(
+        "--names", default=None, help="restrict the corpus to these structure names"
+    )
+    parser.add_argument(
+        "--test-nets",
+        default="",
+        help="comma-separated library test nets (e.g. pts,tbo); off by default",
+    )
+    parser.add_argument(
+        "--write-heldout",
+        default=None,
+        help="write the net-disjoint held-out names (outside the first --limit) "
+        "and exit",
+    )
+    parser.add_argument(
+        "--census",
+        default=str(DATA / "e1-2025-fixed.json"),
+        help="round-trip payload the held-out split reads (with --write-heldout)",
+    )
     args = parser.parse_args()
 
     corpus = _collect(args.corpus)
+    if args.write_heldout:
+        census = json.loads(Path(args.census).read_text(encoding="utf-8"))
+        split = heldout_names(corpus, census["structures"], args.limit or 0)
+        lines = [
+            f"# held-out split: census-closed in {args.census}, outside the first "
+            f"{args.limit} of {args.corpus}, net not among the "
+            f"{len(split['calibration_nets'])} calibration nets",
+            f"# code {code_version()}; structure-disjoint "
+            f"{len(split['structure_disjoint'])}, net-disjoint "
+            f"{len(split['net_disjoint'])}",
+            *split["net_disjoint"],
+        ]
+        Path(args.write_heldout).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print("\n".join(lines[:2]))
+        return
+    if args.names:
+        wanted = {
+            Path(line.strip()).name
+            for line in Path(args.names).read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("#")
+        }
+        corpus = [path for path in corpus if path.name in wanted]
     if args.limit is not None:
         corpus = corpus[: args.limit]
     if not corpus:
         raise SystemExit(f"no structures matched {args.corpus!r}")
     n_jobs = os.cpu_count() or 1 if args.n_jobs == -1 else args.n_jobs
+    header = {
+        "code": code_version(),
+        "arguments": vars(args),
+        "arms": [
+            {"label": label, "weight": weight, "seed_main_solve": seed}
+            for label, weight, seed in arm_specs()
+        ],
+    }
+    print(json.dumps(header, default=str), flush=True)
     payload = run(
         corpus,
         max_rmsd=args.max_rmsd,
         topofile=args.topofile,
         n_jobs=n_jobs,
         checkpoint=Path(args.checkpoint) if args.checkpoint else None,
+        test_nets=[net.strip() for net in args.test_nets.split(",") if net.strip()],
+        header=header,
     )
     Path(args.output).write_text(json.dumps(payload, indent=1, default=str))
     print(f"\n{payload['n_structures']} structures -> {args.output}")

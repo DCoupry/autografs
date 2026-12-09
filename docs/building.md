@@ -340,6 +340,16 @@ deliberately not zero: a modest closure cost bought with a large packing gain
 is exactly what the feature is for. If you need a hard closure guarantee, set
 `bond_tolerance` as well.
 
+To check that the closure-only reference wins because of the freed
+displacements rather than because it gets a second, larger optimization, pass
+`equal_budget_control=True` (it requires `relax_embedding=True`): the
+fixed-slot solve is restarted from its own endpoint with the same re-seeded
+simplex and iteration budget but no displacements, and its worst bond is
+recorded as `closure_scores["equal-budget-control"]` in the `relaxation`
+marker. The build itself is unchanged; `equal_budget_control="keep"` returns
+the control solution instead. On a blueprint with no effective freedom nothing
+is computed.
+
 Two interactions worth knowing. **Empty slots pin their displacements**: an
 orbit whose every slot is empty has no placement to move, so an edge-decorated
 net built with its 2-connected slots empty usually falls below

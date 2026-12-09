@@ -398,13 +398,12 @@ class TestRelaxationOnRealNets:
 
     @pytest.fixture(scope="class")
     def bundled(self):
-        from pathlib import Path
+        from autografs.topology_io import default_library_path, load_topologies
 
-        import autografs
-        from autografs.topology_io import load_topologies
-
-        path = Path(autografs.__file__).parent / "data" / "topologies.json.gz"
-        return load_topologies(str(path))
+        installed = default_library_path()
+        if not installed.exists():
+            pytest.skip("Requires the installed topology library")
+        return load_topologies(installed)
 
     @pytest.fixture(scope="class")
     def library(self):

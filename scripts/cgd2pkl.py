@@ -3,7 +3,7 @@
 
 Use the installed console command instead::
 
-    autografs-topologies --use_rcsr -o topologies.json.gz
+    autografs-topologies --use_rcsr
 
 This shim remains so existing instructions keep working.
 """

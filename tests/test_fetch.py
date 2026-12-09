@@ -10,6 +10,7 @@ branch.
 """
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -287,3 +288,65 @@ class TestCliWiring:
         library = load_topologies(out)
         assert "SOD" in library
         assert len(library["SOD"]) == 36
+
+
+class TestSingleMechanism:
+    """No net data ships; every source goes through the same gate."""
+
+    def test_no_topology_library_in_the_package(self):
+        import autografs.data
+
+        data_dir = Path(autografs.data.__path__[0])
+        assert not list(data_dir.glob("topologies.*"))
+
+    def test_default_path_honours_the_environment(self, monkeypatch, tmp_path):
+        from autografs.topology_io import LIBRARY_ENV, default_library_path
+
+        monkeypatch.delenv(LIBRARY_ENV, raising=False)
+        assert (
+            default_library_path() == Path.home() / ".autografs" / "topologies.json.gz"
+        )
+        monkeypatch.setenv(LIBRARY_ENV, str(tmp_path / "mine.json.gz"))
+        assert default_library_path() == tmp_path / "mine.json.gz"
+
+    def test_missing_library_raises_with_the_command(self, monkeypatch, tmp_path):
+        from autografs import Autografs
+        from autografs.exceptions import MissingLibraryError
+        from autografs.topology_io import LIBRARY_ENV
+
+        monkeypatch.setenv(LIBRARY_ENV, str(tmp_path / "absent.json.gz"))
+        with pytest.raises(
+            MissingLibraryError, match="autografs-topologies --use_rcsr"
+        ):
+            Autografs()
+
+    def test_rcsr_is_gated_like_the_others(self):
+        with pytest.raises(SystemExit):
+            fetch.fetch_rcsr_cgd(accept_licenses=False)
+
+    def test_rcsr_cached_run_touches_no_network(self, monkeypatch, tmp_path):
+        (tmp_path / fetch.RCSR_CGD_NAME).write_text("CRYSTAL\nEND\n")
+
+        def boom(*args, **kwargs):
+            raise AssertionError("network touched")
+
+        monkeypatch.setattr(fetch.requests, "Session", boom)
+        path = fetch.fetch_rcsr_cgd(cache_dir=tmp_path, accept_licenses=True)
+        assert path == tmp_path / fetch.RCSR_CGD_NAME
+
+    def test_install_without_output_writes_the_default_library(
+        self, monkeypatch, tmp_path
+    ):
+        from autografs import cgd, topology_io
+
+        fixture = Path(__file__).parent / "data" / "topologies_fixture.json"
+        target = tmp_path / "home" / "topologies.json.gz"
+        monkeypatch.setenv(topology_io.LIBRARY_ENV, str(target))
+        library = topology_io.load_topologies(fixture)
+        monkeypatch.setattr(
+            cgd, "read_cgd_data", lambda text, max_sites: dict(library.items())
+        )
+        (tmp_path / fetch.RCSR_CGD_NAME).write_text("CRYSTAL\nEND\n")
+        cgd.main(["--use_rcsr", "--accept-licenses", "--cache-dir", str(tmp_path)])
+        assert target.exists()
+        assert set(topology_io.load_topologies(target)) == set(library)

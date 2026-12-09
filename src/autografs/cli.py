@@ -276,9 +276,10 @@ class Session:
             except (OSError, ValueError, AutografsError) as exc:
                 console.print(f"[red]Could not load the libraries:[/red] {exc}")
                 console.print(
-                    "Generate a topology library with "
-                    "[bold]autografs-topologies --use_rcsr -o topologies.json.gz"
-                    "[/bold] and point at it with [bold]--topofile[/bold]."
+                    "Build the default topology library once with "
+                    "[bold]autografs-topologies --use_rcsr[/bold] (it shows "
+                    "the source's terms and asks you to accept them), or "
+                    "point at your own with [bold]--topofile[/bold]."
                 )
                 raise SystemExit(1) from exc
         return self._gen

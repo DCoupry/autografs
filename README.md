@@ -39,10 +39,11 @@ building-block library AuToGraFS gratefully bundles) and
 groups). AuToGraFS was one of the first tools in this space (2014) and version 3
 is a ground-up rewrite around a small set of design choices:
 
-- **Works out of the box.** `pip install AuToGraFS` ships **2686 RCSR
-  topologies** and **930 building blocks** (63 curated SBUs + the 867-block
-  PORMAKE library, 2- to 24-connected). No database generation step, no
-  external binaries for building. **96.5 % of the shipped topologies are
+- **Two commands to a working setup.** `pip install AuToGraFS` ships **930
+  building blocks** (63 curated SBUs + the 867-block PORMAKE library, 2- to
+  24-connected); `autografs-topologies --use_rcsr` then builds the
+  **2686-net RCSR library** on your machine after you accept the source's
+  terms. No external binaries for building. **96.5 % of those topologies are
   buildable immediately** (see [library coverage](docs/coverage.md)).
 - **2D nets are first-class.** The 200 RCSR layer nets (hcb, sql, kgm, ...)
   that COF chemistry builds on are stored as plane-group topologies; a build
@@ -94,6 +95,20 @@ age quickly, so evaluate against their current versions.
 ```bash
 pip install AuToGraFS
 ```
+
+The package ships no third-party net data. Build the topology library once,
+on your machine:
+
+```bash
+autografs-topologies --use_rcsr
+```
+
+The command shows the terms of each source it fetches and asks you to accept
+them (`--accept-licenses` in scripts), converts the nets, and installs the
+library where `Autografs()` looks for it (`~/.autografs/topologies.json.gz`,
+or the path in `AUTOGRAFS_TOPOLOGIES`). The same command and the same gate
+cover every external source: `--use_rcsr`, `--use_iza`, `--use_epinet`.
+
 
 Requires Python ≥ 3.11. Core dependencies: pymatgen, ASE, numpy, scipy,
 networkx.
@@ -156,9 +171,9 @@ No script needed — the `autografs` wizard covers build, deconstruct, stack, an
 export interactively, and `autografs-topologies` (re)builds a topology library:
 
 ```bash
-autografs                                    # bundled libraries; guided session
+autografs-topologies --use_rcsr              # once: fetch + install the net library
+autografs                                    # guided session
 autografs --xyz my_sbus.xyz                  # add custom building blocks
-autografs-topologies --use_rcsr -o topologies.json.gz   # regenerate the library
 ```
 
 Full walkthrough of both commands: [Command line](docs/cli.md).
@@ -321,7 +336,7 @@ Related work you may also want to cite:
   Coupry, Addicoat & Heine, *J. Chem. Theory Comput.* 2016, 12, 5215.
 - **PORMAKE** (if you use the bundled `pormake.xyz` building blocks):
   S. Lee *et al.*, *ACS Appl. Mater. Interfaces* 2021, 13, 23647.
-- **RCSR** (the source of the bundled topologies):
+- **RCSR** (the source of the default topology library):
   O'Keeffe, Peskov, Ramsden & Yaghi, *Acc. Chem. Res.* 2008, 41, 1782.
 
 ## License

@@ -2,11 +2,30 @@
 """
 Generate the committed topology test fixture (tests/data/topologies_fixture.json).
 
-The CGD entries below are verbatim from RCSRnets-2019-06-01.cgd (RCSR,
-http://rcsr.anu.edu.au), including the '# EDGE_CENTER' lines: the CGD
-parser strips the first two characters of every line, which deliberately
-uncomments them - edge centers are what create the 2-connected slots
-that linear SBUs occupy.
+Six textbook nets, written here from their defining structures - nothing
+is copied from RCSR or any other database. Each is the maximum-symmetry
+arrangement with unit edge length, so every number below follows from
+the space group, one Wyckoff position and elementary geometry:
+
+- pcu  primitive cubic lattice (alpha-Po): Pm-3m, vertex at the origin,
+       a = 1.
+- sql  square lattice: p4mm, vertex at the origin, a = 1.
+- hcb  honeycomb (graphene): p6mm, vertices on the two three-fold
+       points, a = sqrt(3).
+- dia  diamond: Fd-3m (origin at the inversion centre), vertices on 8a
+       at (1/8, 1/8, 1/8), bond = a*sqrt(3)/4, so a = 4/sqrt(3).
+- srs  the (10,3)-a net of the Si sublattice of SrSi2: I4_1 32,
+       vertices on 8a at (1/8, 1/8, 1/8), bond = a*sqrt(2)/4, so
+       a = 2*sqrt(2).
+- acs  trigonal-prismatic 6-c net: P6_3/mmc, vertices on a two-fold
+       position at z = 1/4; unit edges with regular prisms give
+       a = sqrt(2), c = 2/sqrt(3).
+
+The names are the three-letter symbols these nets go by in the
+literature. The '# EDGE_CENTER' lines look commented out but are not:
+the CGD parser strips the first two characters of every line, which
+uncomments them - edge centres create the 2-connected slots that linear
+SBUs occupy.
 
 Run from the repository root:
 
@@ -14,6 +33,7 @@ Run from the repository root:
 """
 
 import logging
+import math
 import sys
 from pathlib import Path
 
@@ -25,61 +45,62 @@ from autografs.cgd import read_cgd_data  # noqa: E402
 
 logging.basicConfig(level=logging.INFO)
 
-# pcu: uninodal 6-c (alpha-Po, cubic); srs: uninodal 3-c (SrSi2,
-# cubic); dia: uninodal 4-c (diamond, cubic); acs: uninodal 6-c
-# trigonal-prismatic (hexagonal - exercises the 2-parameter cell
-# path); hcb: uninodal 3-c honeycomb (p6mm - 2D plane-group layer
-# net, the COF workhorse); sql: uninodal 4-c square lattice (p4mm).
-# All with edge-center 2-c slots.
-FIXTURE_CGD = """CRYSTAL
-  NAME pcu
-  GROUP Pm-3m
-  CELL 1.00000 1.00000 1.00000 90.0000 90.0000 90.0000
-  NODE 1 6  0.00000 0.00000 0.00000
-  EDGE  0.00000 0.00000 0.00000   0.00000 0.00000 1.00000
-# EDGE_CENTER  0.00000 0.00000 0.50000
-END
-CRYSTAL
-  NAME srs
-  GROUP I4132
-  CELL 2.82843 2.82843 2.82843 90.0000 90.0000 90.0000
-  NODE 1 3  0.12500 0.12500 0.12500
-  EDGE  0.12500 0.12500 0.12500   0.12500 -0.12500 0.37500
-# EDGE_CENTER  0.12500 0.00000 0.25000
-END
-CRYSTAL
-  NAME dia
-  GROUP Fd-3m:2
-  CELL 2.30940 2.30940 2.30940 90.0000 90.0000 90.0000
-  NODE 1 4  0.12500 0.12500 0.62500
-  EDGE  0.12500 0.12500 0.62500   0.37500 0.37500 0.37500
-# EDGE_CENTER  0.25000 0.25000 0.50000
-END
-CRYSTAL
-  NAME acs
-  GROUP P63/mmc
-  CELL 1.41420 1.41420 1.15471 90.0000 90.0000 120.0000
-  NODE 1 6  0.66667 0.33333 0.25000
-  EDGE  0.66667 0.33333 0.25000   0.33333 -0.33333 -0.25000
-# EDGE_CENTER  0.50000 0.00000 0.00000
-END
-CRYSTAL
-  NAME hcb
-  GROUP p6mm
-  CELL 1.73205 1.73205 120.0000
-  NODE 1 3  0.33333 0.66667
-  EDGE  0.33333 0.66667   0.66667 0.33333
-# EDGE_CENTER  0.50000 0.50000
-END
-CRYSTAL
-  NAME sql
-  GROUP p4mm
-  CELL 1.00000 1.00000 90.0000
-  NODE 1 4  0.00000 0.00000
-  EDGE  0.00000 0.00000   0.00000 1.00000
-# EDGE_CENTER  0.00000 0.50000
-END
-"""
+
+def _entry(name, group, cell, vertex, connectivity, neighbour) -> str:
+    """One CGD record: a vertex, one edge to a neighbour, its midpoint."""
+    centre = [(a + b) / 2 for a, b in zip(vertex, neighbour, strict=True)]
+
+    def row(values) -> str:
+        return " ".join(f"{v:.5f}" for v in values)
+
+    return (
+        "CRYSTAL\n"
+        f"  NAME {name}\n"
+        f"  GROUP {group}\n"
+        f"  CELL {row(cell)}\n"
+        f"  NODE 1 {connectivity}  {row(vertex)}\n"
+        f"  EDGE  {row(vertex)}   {row(neighbour)}\n"
+        f"# EDGE_CENTER  {row(centre)}\n"
+        "END\n"
+    )
+
+
+A_DIA = 4 / math.sqrt(3)
+A_SRS = 2 * math.sqrt(2)
+A_HCB = math.sqrt(3)
+A_ACS, C_ACS = math.sqrt(2), 2 / math.sqrt(3)
+
+FIXTURE_CGD = "".join(
+    [
+        _entry("pcu", "Pm-3m", (1, 1, 1, 90, 90, 90), (0, 0, 0), 6, (1, 0, 0)),
+        _entry(
+            "srs",
+            "I4132",
+            (A_SRS, A_SRS, A_SRS, 90, 90, 90),
+            (1 / 8, 1 / 8, 1 / 8),
+            3,
+            (3 / 8, 1 / 8, -1 / 8),
+        ),
+        _entry(
+            "dia",
+            "Fd-3m:2",
+            (A_DIA, A_DIA, A_DIA, 90, 90, 90),
+            (1 / 8, 1 / 8, 1 / 8),
+            4,
+            (-1 / 8, 3 / 8, 3 / 8),
+        ),
+        _entry(
+            "acs",
+            "P63/mmc",
+            (A_ACS, A_ACS, C_ACS, 90, 90, 120),
+            (1 / 3, 2 / 3, 1 / 4),
+            6,
+            (2 / 3, 1 / 3, -1 / 4),
+        ),
+        _entry("hcb", "p6mm", (A_HCB, A_HCB, 120), (2 / 3, 1 / 3), 3, (1 / 3, 2 / 3)),
+        _entry("sql", "p4mm", (1, 1, 90), (0, 0), 4, (1, 0)),
+    ]
+)
 
 
 def main() -> None:

@@ -176,7 +176,10 @@ class TestAliases:
         from autografs.net import net_signature, topology_quotient_edges
 
         data_dir = Path(autografs.data.__path__[0])
-        library = topology_io.load_topologies(data_dir / "topologies.json.gz")
+        installed = topology_io.default_library_path()
+        if not installed.exists():
+            pytest.skip("Requires the installed topology library")
+        library = topology_io.load_topologies(installed)
         aliases = json.loads((data_dir / "iza_aliases.json").read_text())
         assert library.attach_aliases(aliases) == len(aliases)
         for code in ("FAU", "LTA", "CHA", "SOD", "RHO"):

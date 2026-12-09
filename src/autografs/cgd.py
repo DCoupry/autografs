@@ -57,7 +57,9 @@ from autografs.topology import Topology
 
 logger = logging.getLogger(__name__)
 
-RCSR_URL = "http://rcsr.anu.edu.au/downloads/RCSRnets-2019-06-01.cgd"
+# kept for callers of download_cgd(); the CLI goes through the gated
+# autografs.fetch.fetch_rcsr_cgd instead
+RCSR_URL = "http://rcsr.net/downloads/RCSRnets-2019-06-01.cgd"
 
 # Nets with vertices above this connectivity are skipped: some RCSR
 # entries have enormous coordination figures that are not usable as
@@ -231,8 +233,69 @@ def topology_from_string(
         )
         group_number = spacegroup.int_number
     # remove any duplicate sites
-    topology.merge_sites(tol=1e-3, mode="delete")
+    if len(topology) > LARGE_NET_SITES:
+        _merge_duplicate_sites(topology, tol=1e-3)
+    else:
+        topology.merge_sites(tol=1e-3, mode="delete")
     return name, topology, group_number, is_2d
+
+
+# Above this many generated sites a net takes the memory-bounded paths.
+# pymatgen's merge_sites builds the full n x n distance matrix (several
+# copies of it): measured peak ~38 n^2 bytes, which is 0.4 GB for a
+# 3,280-site net and 26 GB for fav's 26,304 - enough to get the whole
+# conversion killed on a 16 GB machine. Below the limit merge_sites is
+# kept, because it also permutes the sites (cluster ids follow the
+# linkage dendrogram) and the library's slot order for those nets must
+# not change. The ~15 largest RCSR nets take the sparse path instead and
+# keep their sites in generation order.
+LARGE_NET_SITES = 6000
+
+# cap on one block of the centre-to-dummy distance computation in
+# analyze(): rows x dummies x 3 float64 for the shortest-vector array
+_DISTANCE_BLOCK_ELEMENTS = 8_000_000
+
+
+def _merge_duplicate_sites(structure: Structure, tol: float) -> None:
+    """Delete duplicate sites in place without an n x n distance matrix.
+
+    The memory-bounded counterpart of ``merge_sites(mode="delete")``:
+    sites closer than ``tol`` under the periodic boundary are chained
+    into clusters (single linkage, as the hierarchical clustering there
+    does at that cut) and the first site of each cluster is kept. Site
+    order is preserved.
+    """
+    from scipy.spatial import cKDTree
+
+    frac = np.mod(structure.frac_coords, 1.0)
+    frac[frac >= 1.0] = 0.0  # mod can return exactly 1.0 for tiny negatives
+    matrix = structure.lattice.matrix
+    # a pair within tol in space differs by at most tol / sigma_min in
+    # fractional coordinates, so that radius finds every candidate
+    radius = tol / float(np.linalg.svd(matrix, compute_uv=False).min())
+    pairs = cKDTree(frac, boxsize=1.0).query_pairs(radius, output_type="ndarray")
+    if len(pairs):
+        delta = frac[pairs[:, 0]] - frac[pairs[:, 1]]
+        delta -= np.round(delta)
+        close = np.linalg.norm(delta @ matrix, axis=1) <= tol
+        pairs = pairs[close]
+    if not len(pairs):
+        return
+    parent = np.arange(len(frac))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = int(parent[i])
+        return i
+
+    for a, b in pairs:
+        root_a, root_b = find(int(a)), find(int(b))
+        if root_a != root_b:
+            # the smaller index is the cluster's representative
+            parent[max(root_a, root_b)] = min(root_a, root_b)
+    duplicates = [i for i in range(len(frac)) if find(i) != i]
+    structure.remove_sites(duplicates)
 
 
 def analyze(
@@ -242,22 +305,32 @@ def analyze(
 ) -> list[Fragment]:
     """Extract one slot Fragment per non-dummy site of the net."""
     fragments = []
-    dmat = topology.distance_matrix
     dummies = np.array(topology.indices_from_symbol("X"))
-    not_dummies = np.array([i for i in range(len(topology)) if i not in dummies])
+    dummy_set = set(dummies.tolist())
+    not_dummies = np.array([i for i in range(len(topology)) if i not in dummy_set])
     # initialize and set tags
     tags = np.zeros(len(topology), dtype=int)
     tags[dummies] = dummies + 1
     topology.add_site_property(property_name="tags", values=tags)
-    # get the distances between centers and connections
-    distances = dmat[not_dummies][:, dummies]
+    # Distances between centers and connections, one block of centers at
+    # a time: the full site-by-site distance matrix this used to slice is
+    # quadratic in the net's size (see LARGE_NET_SITES). Each block holds
+    # the same values the full matrix did, so the cutoffs are unchanged.
     coordinations = np.array(topology.atomic_numbers)[not_dummies]
-    partitions = np.argsort(distances, axis=1)
-    for center_idx, best_dummies in enumerate(partitions):
-        coordination = coordinations[center_idx]
-        if coordination < len(best_dummies):
-            best_dummies = best_dummies[:coordination]
-        cutoff = distances[center_idx][best_dummies].max() + skin
+    frac = topology.frac_coords
+    block = max(1, _DISTANCE_BLOCK_ELEMENTS // max(1, 3 * len(dummies)))
+    cutoffs = np.empty(len(not_dummies))
+    for start in range(0, len(not_dummies), block):
+        rows = not_dummies[start : start + block]
+        distances = topology.lattice.get_all_distances(frac[rows], frac[dummies])
+        partitions = np.argsort(distances, axis=1)
+        for offset, best_dummies in enumerate(partitions):
+            coordination = coordinations[start + offset]
+            if coordination < len(best_dummies):
+                best_dummies = best_dummies[:coordination]
+            cutoffs[start + offset] = distances[offset][best_dummies].max() + skin
+    for center_idx in range(len(not_dummies)):
+        cutoff = cutoffs[center_idx]
         # now extract the corresponding fragment
         fragment_center = topology.sites[not_dummies[center_idx]]
         fragment_sites = topology.get_neighbors(fragment_center, r=cutoff)
@@ -281,7 +354,16 @@ def analyze(
         # the point group is metadata only: slot/SBU compatibility is
         # geometric (directional matching), so low-symmetry (C1)
         # vertices are perfectly usable and do not reject the net
-        pg = PointGroupAnalyzer(normalized, tolerance=0.1)
+        try:
+            pg = PointGroupAnalyzer(normalized, tolerance=0.1)
+        except ValueError:
+            # pymatgen's spherical-top branch can find no rotation axes
+            # at all and crash on max() of an empty sequence (hit on
+            # EPINET s-nets, never on RCSR). Since the symbol is
+            # metadata, fall back to C1 instead of rejecting the net --
+            # the serialized library only keeps the label anyway.
+            fragments.append(Fragment(atoms=fragment, pointgroup="C1", name="slot"))
+            continue
         fragments.append(Fragment(atoms=fragment, symmetry=pg, name="slot"))
     return fragments
 
@@ -458,7 +540,13 @@ def main(argv: list[str] | None = None) -> None:
     """Console entry point: autografs-topologies."""
     parser = argparse.ArgumentParser(
         prog="autografs-topologies",
-        description="Generate an AuToGraFS topology library from CGD files.",
+        description=(
+            "Build an AuToGraFS topology library on this machine. The "
+            "package ships no third-party net data: every external source "
+            "(RCSR, IZA, EPINET) is fetched here after its terms are shown "
+            "and accepted. Without -o the result is installed as the "
+            "default library that Autografs() loads."
+        ),
     )
     parser.add_argument(
         "-i",
@@ -471,16 +559,22 @@ def main(argv: list[str] | None = None) -> None:
         "-o",
         "--output",
         type=str,
-        required=True,
+        default=None,
         help=(
             "output path for the topology library. Use .json or "
-            ".json.gz (recommended); legacy .pkl writes a dill pickle."
+            ".json.gz (recommended); legacy .pkl writes a dill pickle. "
+            "Default: install as the library Autografs() loads "
+            "(~/.autografs/topologies.json.gz, or $AUTOGRAFS_TOPOLOGIES)."
         ),
     )
     parser.add_argument(
         "--use_rcsr",
         action="store_true",
-        help="Flag to download and use the RCSR nets in addition to the given inputs.",
+        help=(
+            "fetch the RCSR bulk net release (license gate, local cache) "
+            "and convert it. This is the default source when no other "
+            "is named."
+        ),
     )
     parser.add_argument(
         "--use_iza",
@@ -516,7 +610,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--accept-licenses",
         action="store_true",
-        help="accept external sources' terms non-interactively (batch use).",
+        help=(
+            "accept every requested source's terms non-interactively "
+            "(batch use). The same flag covers RCSR, IZA and EPINET."
+        ),
     )
     parser.add_argument(
         "--cache-dir",
@@ -538,9 +635,16 @@ def main(argv: list[str] | None = None) -> None:
     warnings.filterwarnings("ignore")
 
     topologies: dict[str, Topology] = {}
-    if args.use_rcsr or (args.input is None and not args.use_iza):
-        logger.info(f"Downloading RCSR nets from {RCSR_URL}")
-        cgd = download_cgd()
+    if args.use_rcsr or (
+        args.input is None and not args.use_iza and not args.use_epinet
+    ):
+        from autografs.fetch import fetch_rcsr_cgd
+
+        rcsr_path = fetch_rcsr_cgd(
+            cache_dir=Path(args.cache_dir) if args.cache_dir else None,
+            accept_licenses=args.accept_licenses,
+        )
+        cgd = rcsr_path.read_bytes().decode("utf8")
         topologies.update(read_cgd_data(cgd, max_sites=args.max_connectivity))
     if args.input is not None:
         input_path = Path(args.input)
@@ -579,6 +683,13 @@ def main(argv: list[str] | None = None) -> None:
             "same license."
         )
 
+    if args.output is None:
+        target = topology_io.default_library_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        args.output = str(target)
+        logger.info(
+            f"Installing {len(topologies)} topologies as the default library: {target}"
+        )
     if args.output.endswith((".json", ".json.gz")):
         topology_io.save_topologies(topologies, args.output)
     else:
