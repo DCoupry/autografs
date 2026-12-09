@@ -42,6 +42,12 @@ if TYPE_CHECKING:
 
     from autografs.elastic import ElasticProperties
     from autografs.net import HelicalRun, SlotRun
+    from autografs.porosity import (
+        PoreSizeDistribution,
+        PoreVolumes,
+        PorosityReport,
+        SurfaceArea,
+    )
     from autografs.topology import Topology
     from autografs.validation import ValidationReport
 
@@ -509,6 +515,77 @@ class Framework:
         from autografs.porosity import pore_limiting_diameter
 
         return pore_limiting_diameter(self, spacing=spacing)
+
+    def accessible_surface_area(
+        self,
+        probe_radius: float = 1.82,
+        accessible_only: bool = False,
+        samples_per_atom: int = 1000,
+        spacing: float = 0.4,
+    ) -> SurfaceArea:
+        """Probe-centre surface area (m^2/g and m^2/cm^3 on the result).
+
+        Thin delegate of ``autografs.porosity.accessible_surface_area``;
+        ``accessible_only=True`` drops surface facing closed pockets.
+        """
+        from autografs.porosity import accessible_surface_area
+
+        return accessible_surface_area(
+            self,
+            probe_radius=probe_radius,
+            accessible_only=accessible_only,
+            samples_per_atom=samples_per_atom,
+            spacing=spacing,
+        )
+
+    def accessible_volume(
+        self, probe_radius: float = 1.82, spacing: float = 0.4
+    ) -> PoreVolumes:
+        """Probe-centre volume split into percolating channels and pockets.
+
+        Thin delegate of ``autografs.porosity.accessible_volume``.
+        """
+        from autografs.porosity import accessible_volume
+
+        return accessible_volume(self, probe_radius=probe_radius, spacing=spacing)
+
+    def pore_size_distribution(
+        self, spacing: float = 0.4, bin_width: float | None = None
+    ) -> PoreSizeDistribution:
+        """Geometric (largest-containing-sphere) pore size distribution.
+
+        Thin delegate of ``autografs.porosity.pore_size_distribution``.
+        """
+        from autografs.porosity import pore_size_distribution
+
+        return pore_size_distribution(self, spacing=spacing, bin_width=bin_width)
+
+    def porosity_report(
+        self,
+        probe_radius: float = 0.0,
+        spacing: float = 0.4,
+        *,
+        extended: bool = False,
+        accessibility_probe_radius: float | None = None,
+        samples_per_atom: int | None = None,
+        bin_width: float | None = None,
+    ) -> PorosityReport:
+        """Every porosity descriptor from one shared distance grid.
+
+        Thin delegate of ``autografs.porosity.porosity_report``; pass
+        ``extended=True`` for surface areas, pocket volume and the PSD.
+        """
+        from autografs.porosity import porosity_report
+
+        return porosity_report(
+            self,
+            probe_radius=probe_radius,
+            spacing=spacing,
+            extended=extended,
+            accessibility_probe_radius=accessibility_probe_radius,
+            samples_per_atom=samples_per_atom,
+            bin_width=bin_width,
+        )
 
     @property
     def is_rod(self) -> bool:
