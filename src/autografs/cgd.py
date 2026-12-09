@@ -233,8 +233,69 @@ def topology_from_string(
         )
         group_number = spacegroup.int_number
     # remove any duplicate sites
-    topology.merge_sites(tol=1e-3, mode="delete")
+    if len(topology) > LARGE_NET_SITES:
+        _merge_duplicate_sites(topology, tol=1e-3)
+    else:
+        topology.merge_sites(tol=1e-3, mode="delete")
     return name, topology, group_number, is_2d
+
+
+# Above this many generated sites a net takes the memory-bounded paths.
+# pymatgen's merge_sites builds the full n x n distance matrix (several
+# copies of it): measured peak ~38 n^2 bytes, which is 0.4 GB for a
+# 3,280-site net and 26 GB for fav's 26,304 - enough to get the whole
+# conversion killed on a 16 GB machine. Below the limit merge_sites is
+# kept, because it also permutes the sites (cluster ids follow the
+# linkage dendrogram) and the library's slot order for those nets must
+# not change. The ~15 largest RCSR nets take the sparse path instead and
+# keep their sites in generation order.
+LARGE_NET_SITES = 6000
+
+# cap on one block of the centre-to-dummy distance computation in
+# analyze(): rows x dummies x 3 float64 for the shortest-vector array
+_DISTANCE_BLOCK_ELEMENTS = 8_000_000
+
+
+def _merge_duplicate_sites(structure: Structure, tol: float) -> None:
+    """Delete duplicate sites in place without an n x n distance matrix.
+
+    The memory-bounded counterpart of ``merge_sites(mode="delete")``:
+    sites closer than ``tol`` under the periodic boundary are chained
+    into clusters (single linkage, as the hierarchical clustering there
+    does at that cut) and the first site of each cluster is kept. Site
+    order is preserved.
+    """
+    from scipy.spatial import cKDTree
+
+    frac = np.mod(structure.frac_coords, 1.0)
+    frac[frac >= 1.0] = 0.0  # mod can return exactly 1.0 for tiny negatives
+    matrix = structure.lattice.matrix
+    # a pair within tol in space differs by at most tol / sigma_min in
+    # fractional coordinates, so that radius finds every candidate
+    radius = tol / float(np.linalg.svd(matrix, compute_uv=False).min())
+    pairs = cKDTree(frac, boxsize=1.0).query_pairs(radius, output_type="ndarray")
+    if len(pairs):
+        delta = frac[pairs[:, 0]] - frac[pairs[:, 1]]
+        delta -= np.round(delta)
+        close = np.linalg.norm(delta @ matrix, axis=1) <= tol
+        pairs = pairs[close]
+    if not len(pairs):
+        return
+    parent = np.arange(len(frac))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = int(parent[i])
+        return i
+
+    for a, b in pairs:
+        root_a, root_b = find(int(a)), find(int(b))
+        if root_a != root_b:
+            # the smaller index is the cluster's representative
+            parent[max(root_a, root_b)] = min(root_a, root_b)
+    duplicates = [i for i in range(len(frac)) if find(i) != i]
+    structure.remove_sites(duplicates)
 
 
 def analyze(
@@ -244,22 +305,32 @@ def analyze(
 ) -> list[Fragment]:
     """Extract one slot Fragment per non-dummy site of the net."""
     fragments = []
-    dmat = topology.distance_matrix
     dummies = np.array(topology.indices_from_symbol("X"))
-    not_dummies = np.array([i for i in range(len(topology)) if i not in dummies])
+    dummy_set = set(dummies.tolist())
+    not_dummies = np.array([i for i in range(len(topology)) if i not in dummy_set])
     # initialize and set tags
     tags = np.zeros(len(topology), dtype=int)
     tags[dummies] = dummies + 1
     topology.add_site_property(property_name="tags", values=tags)
-    # get the distances between centers and connections
-    distances = dmat[not_dummies][:, dummies]
+    # Distances between centers and connections, one block of centers at
+    # a time: the full site-by-site distance matrix this used to slice is
+    # quadratic in the net's size (see LARGE_NET_SITES). Each block holds
+    # the same values the full matrix did, so the cutoffs are unchanged.
     coordinations = np.array(topology.atomic_numbers)[not_dummies]
-    partitions = np.argsort(distances, axis=1)
-    for center_idx, best_dummies in enumerate(partitions):
-        coordination = coordinations[center_idx]
-        if coordination < len(best_dummies):
-            best_dummies = best_dummies[:coordination]
-        cutoff = distances[center_idx][best_dummies].max() + skin
+    frac = topology.frac_coords
+    block = max(1, _DISTANCE_BLOCK_ELEMENTS // max(1, 3 * len(dummies)))
+    cutoffs = np.empty(len(not_dummies))
+    for start in range(0, len(not_dummies), block):
+        rows = not_dummies[start : start + block]
+        distances = topology.lattice.get_all_distances(frac[rows], frac[dummies])
+        partitions = np.argsort(distances, axis=1)
+        for offset, best_dummies in enumerate(partitions):
+            coordination = coordinations[start + offset]
+            if coordination < len(best_dummies):
+                best_dummies = best_dummies[:coordination]
+            cutoffs[start + offset] = distances[offset][best_dummies].max() + skin
+    for center_idx in range(len(not_dummies)):
+        cutoff = cutoffs[center_idx]
         # now extract the corresponding fragment
         fragment_center = topology.sites[not_dummies[center_idx]]
         fragment_sites = topology.get_neighbors(fragment_center, r=cutoff)

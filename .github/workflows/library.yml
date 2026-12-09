@@ -1,0 +1,63 @@
+name: Full library build
+
+# The package ships no net data, so ordinary CI runs without the RCSR
+# library and skips the tests that need it. This workflow is the one
+# place that goes through the whole user path: fetch RCSR, accept its
+# terms, convert all of it, then run the full test suite against the
+# result.
+#
+# It downloads third-party data under terms that need accepting, so it
+# never runs on its own. It runs when a maintainer starts it by hand and
+# ticks the acceptance box, and when a release is published (publish.yml
+# calls it; publishing the release is the maintainer's acceptance).
+
+on:
+  workflow_dispatch:
+    inputs:
+      accept_licenses:
+        description: "I accept the terms autografs-topologies shows for RCSR, for this run"
+        type: boolean
+        required: true
+        default: false
+  workflow_call:
+    inputs:
+      accept_licenses:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  library:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Require explicit acceptance
+        if: ${{ !inputs.accept_licenses }}
+        run: |
+          echo "This workflow downloads the RCSR net release. Start it again with the acceptance box ticked."
+          exit 1
+
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Build the topology library through the user command
+        run: autografs-topologies --use_rcsr --accept-licenses
+
+      - name: Check the library loads
+        run: python -c "from autografs import Autografs; n = len(Autografs().topologies); print(n, 'topologies'); assert n > 2500, n"
+
+      - name: Run the full test suite against it
+        run: pytest tests/ -v

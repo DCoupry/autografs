@@ -70,12 +70,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
 
-      # The package ships no net data, and CI does not build the RCSR
-      # library: converting it does not finish on a hosted runner (every
-      # Python version was killed at the same record, 2716 of 2932, after
-      # 11-18 minutes). Tests that need the full library skip here and
-      # run on a machine where `autografs-topologies --use_rcsr` has been
-      # run; the six-net fixture covers the build core.
+      # The package ships no net data, and this workflow downloads none:
+      # tests that need the full RCSR library skip here. The whole user
+      # path (fetch, accept, convert, full suite) runs in library.yml, by
+      # hand with an explicit acceptance and on every release.
       - name: Run tests with pytest
         run: |
           pytest tests/ -v --cov=src/autografs --cov-report=xml --cov-report=term
