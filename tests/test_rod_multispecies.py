@@ -527,3 +527,34 @@ class TestFixtureNets:
         srs, runs, zn, cu = srs_parts
         built = mofgen.build_rod(srs, {runs[0]: zn, runs[1]: cu}, _cc_linker())
         assert built.name == "srs_rod_zn+rod_cu"
+
+
+class TestMixedLateralsTwoSpecies:
+    """etb-e (MOF-74 bonding: 4-c DOBDC + 2-c decorations) with one rod
+    species per hand, with and without embedding relaxation."""
+
+    @pytest.mark.parametrize("relax", [False, True])
+    def test_etbe_two_species(self, library, relax):
+        from autografs.rod_build import _select_runs, build_rod_framework
+
+        from .test_rods import _etbe_mixed_mapping
+
+        etbe = library["etb-e"]
+        rod, ditopic, tetratopic, dslots, tslots = _etbe_mixed_mapping(etbe)
+        runs = _select_runs(etbe, rod, True)
+        plus = tuple(r for r in runs if r.screw_angle > 0)
+        minus = tuple(r for r in runs if r.screw_angle < 0)
+        other = _variant(rod, "Mg", alpha_deg=25.0, name="rod_mg")
+        linkers = {
+            **dict.fromkeys(dslots, ditopic),
+            **dict.fromkeys(tslots, tetratopic),
+        }
+        built = build_rod_framework(
+            etbe,
+            {plus: rod, minus: other},
+            linkers,
+            min_distance=None,
+            verify_net=True,
+            relax_embedding=relax,
+        )
+        assert built.symbols.count("Mg") == 9
