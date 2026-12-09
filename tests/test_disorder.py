@@ -207,7 +207,11 @@ def _disordered_mof5(framework):
         coords.append(structure.lattice.get_fractional_coords(xyz))
     # a partially occupied water at the pore centre
     centre = structure.lattice.get_cartesian_coords([0.5, 0.5, 0.5])
-    for symbol, offset in (("O", [0, 0, 0]), ("H", [0.96, 0, 0]), ("H", [-0.24, 0.93, 0])):
+    for symbol, offset in (
+        ("O", [0, 0, 0]),
+        ("H", [0.96, 0, 0]),
+        ("H", [-0.24, 0.93, 0]),
+    ):
         species.append({symbol: 0.4})
         coords.append(structure.lattice.get_fractional_coords(centre + offset))
     return Structure(structure.lattice, species, coords), len(moving)
