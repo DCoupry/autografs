@@ -39,6 +39,36 @@ A guided session covers the whole workflow without writing a script:
   (catenate), or relax with UFF4MOF — each edit feeds the next — then export.
 - Export formats: CIF, GULP input (UFF4MOF optimization), or straight into the
   ASE viewer.
+- **SBU selection shows the confidence layer**: before the per-slot prompts the
+  wizard shows `Autografs.suggest_mappings`' balanced proposal (with its
+  edge-scale spread) and offers to use it; whichever set is chosen,
+  `Autografs.assess` is printed (confidence class, reasons, spread, per-slot
+  shape fit) and you confirm before building. Both are screens, not
+  guarantees — see [Building](building.md).
+- **Twisted stacking**: the 2D stacking step also offers `twisted` — a
+  commensurate moiré bilayer at a requested angle (snapped to the nearest
+  coincidence-site-lattice angle within a tolerance, optional strain absorbed
+  by the top layer). The realized angle and strain are reported; a refusal
+  keeps the single layer.
+- **Partial charges and porosity** in the edit/export loop: *Assign partial
+  charges* runs a registered scheme (EQeq built in; a menu appears once more
+  are registered) and the CIF export then carries `_atom_site_charge`; *Show
+  porosity descriptors* prints void fraction (chosen probe radius), largest
+  cavity and pore-limiting diameters at a chosen grid spacing.
+- **Harvest a directory of CIFs** — `Autografs.harvest` over every `.cif` in a
+  folder: tables of the deduplicated building units, rods and failures; add
+  the units to the session library, and write them to XYZ and the rods to a
+  JSON sidecar. Harvested rods stay available to the rod menu for the rest of
+  the session.
+- **Build a rod framework** — pick a rod (harvested this session, or loaded
+  with `rods.load_rods` from a rods JSON), filter the nets as usual, and the
+  wizard offers only the 3D nets `rod_build.rod_fits_topology` accepts (a
+  necessary condition — closure and contact still gate the build; scanning the
+  whole library materializes every net, so filter first). One linker SBU fills
+  every slot off the rod's run; optionally verify the net. Per-slot-type
+  lateral mappings, emptied slots and `relax_embedding` remain Python-API only.
+  The result enters the same edit/export loop (anchor-based edits refuse rod
+  frameworks with a message).
 
 Non-interactive `--topology`/`--sbu` flags are deliberately not provided:
 addressing slot types from a flag is ambiguous on nets with several
