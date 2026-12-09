@@ -216,6 +216,31 @@ class Fragment:
         """
         return copy.deepcopy(self)
 
+    @classmethod
+    def from_molecule(cls, molecule: Molecule, name: str = "", **kwargs) -> Fragment:
+        """Building unit from a dummy-free molecule, dummies placed at
+        recognised binding groups. See
+        :func:`autografs.sbu_import.fragment_from_molecule`."""
+        from autografs.sbu_import import fragment_from_molecule
+
+        return fragment_from_molecule(molecule, name=name, **kwargs)
+
+    @classmethod
+    def from_file(cls, path, name: str | None = None, **kwargs) -> Fragment:
+        """Building unit from any molecule file pymatgen reads. See
+        :func:`autografs.sbu_import.fragment_from_file`."""
+        from autografs.sbu_import import fragment_from_file
+
+        return fragment_from_file(path, name=name, **kwargs)
+
+    @classmethod
+    def from_smiles(cls, smiles: str, name: str = "", **kwargs) -> Fragment:
+        """Building unit from SMILES (optional rdkit dependency). See
+        :func:`autografs.sbu_import.fragment_from_smiles`."""
+        from autografs.sbu_import import fragment_from_smiles
+
+        return fragment_from_smiles(smiles, name=name, **kwargs)
+
     def extract_dummies(self) -> Molecule:
         """
         Creates and returns a pymatgen Molecule containing only

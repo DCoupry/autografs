@@ -2222,9 +2222,11 @@ class TestRodEditingGuards:
         with pytest.raises(ValueError, match="rod framework"):
             rod_framework.flip(0)
 
-    def test_functionalize_refused(self, rod_framework):
+    def test_functionalize_refused_on_rod_atoms(self, rod_framework):
+        # rod atoms stay refused; lateral linkers are allowed since
+        # test_rod_postbuild (terminal-atom replacement needs no tags)
         with pytest.raises(ValueError, match="rod framework"):
-            rod_framework.functionalize(5, "CH3")
+            rod_framework.functionalize(0, "CH3")
 
     def test_supercell_allowed_and_marker_preserved(self, rod_framework):
         # supercell is a valid graph op on a rod (it extends the rod);

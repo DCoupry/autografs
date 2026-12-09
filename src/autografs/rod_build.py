@@ -137,6 +137,13 @@ DEFAULT_BOND_TOLERANCE = 0.35
 # can be spun about it without moving its anchors (the relief pass)
 RELIEF_COLLINEAR_DOT = 0.98
 
+#: Largest disagreement (Angstrom) between the periods two rod species
+#: pin onto one run direction in a multi-species build. Both rods must
+#: close their own continuation across the same cell boundary, so a
+#: mismatch strains one of those bonds by up to half of it; 0.05 A keeps
+#: that well inside the default closure gate (``DEFAULT_BOND_TOLERANCE``).
+MULTI_ROD_PIN_TOLERANCE = 0.05
+
 # port kinds, as recorded in a bond's endpoint tuples
 _ROD_PORT = 0
 _LINKER_PORT = 1
@@ -785,7 +792,16 @@ class _RodBuild:
         linkers: Fragment | dict[int, Fragment | None],
         run: SlotRun | HelicalRun | list[SlotRun | HelicalRun],
         relax_embedding: bool = False,
+        rods: list[RodFragment] | None = None,
+        run_species: list[int] | None = None,
     ) -> None:
+        # several rod species (``rods`` + one species index per run, in
+        # ``run`` order) is the multi-species path; without them every
+        # run takes ``rod`` and the build is exactly the one-species one
+        if rods is None or run_species is None:
+            rods, run_species = [rod], None
+        self.rods = list(rods)
+        self.multi_species = run_species is not None
         self.rod = rod
         # a helical run spirals its nodes: the screw axis is a fixed
         # line offset from the nodes (run.axis_point), the blueprint is
@@ -816,19 +832,63 @@ class _RodBuild:
             self.nodes_per_period, rod.repeat.screw_order, min_repeats
         )
         self.axis_length = self.n_repeats * self.period
+        # per run: which rod species fills it and how many of its repeats
+        # are laid down. One species reproduces the build-wide values; a
+        # multi-species build counts each run against its own rod, which
+        # only the helical path does (one period, no supercell)
+        self.run_species = (
+            list(run_species) if run_species is not None else [0] * len(self.runs)
+        )
+        self.run_repeats = [self.n_repeats] * len(self.runs)
+        if self.multi_species:
+            for k, a_run in enumerate(self.runs):
+                species_rod = self.rods[self.run_species[k]]
+                copies, repeats = _repeat_counts(
+                    len(_node_slots(topology, a_run)),
+                    species_rod.repeat.screw_order,
+                    _min_safe_repeats(species_rod)
+                    if _run_axis(a_run)[0] is None
+                    else 2,
+                )
+                if copies != 1:  # pragma: no cover - guarded by the caller
+                    raise AlignmentError(
+                        "A multi-species rod build places every rod on one "
+                        "blueprint period; this run would need a supercell."
+                    )
+                self.run_repeats[k] = repeats
 
         # runs grouped into *direction families* - a woven packing spirals
         # along several cell axes at once (bmn: six 4_1 helices, two per
         # axis, covering every node slot). Each family pins its own share
         # of the cell and carries its own transverse frame and placement
         # freedoms; a single-direction build is just the one-family case.
-        by_direction: dict[tuple[int, int, int], list[SlotRun | HelicalRun]] = {}
-        for a_run in self.runs:
-            by_direction.setdefault(a_run.direction, []).append(a_run)
+        # A multi-species build splits a direction further by species:
+        # every family carries its own (theta, z0), and two different rods
+        # share no frame or phase convention - only symmetry-related
+        # copies of ONE rod may share them. Families on one direction pin
+        # one length (_family_pin, checked across all their species).
+        by_direction: dict[tuple, list[SlotRun | HelicalRun]] = {}
+        on_direction: dict[tuple[int, int, int], list[SlotRun | HelicalRun]] = {}
+        run_index_of: dict[int, int] = {}
+        for k, a_run in enumerate(self.runs):
+            group_key: tuple = (
+                (a_run.direction, self.run_species[k])
+                if self.multi_species
+                else a_run.direction
+            )
+            by_direction.setdefault(group_key, []).append(a_run)
+            on_direction.setdefault(a_run.direction, []).append(a_run)
+            run_index_of[id(a_run)] = k
         self.families: list[dict] = []
-        for direction in sorted(by_direction):
-            a_run = by_direction[direction][0]
+        for group_key in sorted(by_direction):
+            direction = group_key[0] if self.multi_species else group_key
+            a_run = by_direction[group_key][0]
             axis_index, multiple = _run_axis(a_run)
+            axis_length = self.axis_length
+            if self.multi_species:
+                axis_length = self._family_pin(
+                    topology, direction, on_direction[direction], run_index_of
+                )
             axis_hat = _run_direction(a_run, blueprint)
             # transverse orthonormal pair the rod's local x/y embed along
             seed = np.array([1.0, 0.0, 0.0])
@@ -844,13 +904,17 @@ class _RodBuild:
                     "axis_hat": axis_hat,
                     "e1": e1,
                     "e2": np.cross(axis_hat, e1),
-                    "runs": by_direction[direction],
+                    "direction": direction,
+                    "runs": by_direction[group_key],
                     # cells one of this family's run periods spans: the
                     # pinned parameter is the period divided by it (#173)
                     "multiple": multiple,
+                    # the run period this family's rods pin (one species:
+                    # the build-wide axis_length)
+                    "axis_length": axis_length,
                     # a diagonal family stretches the blueprint along its
                     # own direction by this factor instead (see cell())
-                    "pin_scale": self.axis_length
+                    "pin_scale": axis_length
                     / float(
                         np.linalg.norm(np.asarray(direction, dtype=float) @ blueprint)
                     ),
@@ -862,7 +926,15 @@ class _RodBuild:
                 "directions; a diagonal pin stretches the whole cell along "
                 "its own direction, which cannot also leave a cell row free."
             )
-        pinned = [f["axis_index"] for f in self.families if f["axis_index"] is not None]
+        # one entry per pinned row; a multi-species build may hold several
+        # families on one direction, which _family_pin gave one length
+        pinned = list(
+            {
+                (f["axis_index"], f["direction"]): f["axis_index"]
+                for f in self.families
+                if f["axis_index"] is not None
+            }.values()
+        )
         if len(set(pinned)) != len(pinned):  # pragma: no cover
             # runs are selected for a shared period, and on one axis the
             # period *is* the multiple times the cell parameter, so two
@@ -897,11 +969,13 @@ class _RodBuild:
         # metal-oxo rod).
         self.rod_specs: list[dict] = []
         if self.helical:
-            rod_sign = 1.0 if rod.repeat.screw_angle >= 0 else -1.0
             inverse = np.linalg.inv(blueprint)
             for family_index, family in enumerate(self.families):
                 for a_run in family["runs"]:
                     assert isinstance(a_run, HelicalRun)
+                    k_run = run_index_of[id(a_run)]
+                    species_rod = self.rods[self.run_species[k_run]]
+                    rod_sign = 1.0 if species_rod.repeat.screw_angle >= 0 else -1.0
                     self.rod_specs.append(
                         {
                             "family": family_index,
@@ -915,6 +989,10 @@ class _RodBuild:
                             "screw_rad": np.radians(a_run.screw_angle),
                             "reflect": (1.0 if a_run.screw_angle >= 0 else -1.0)
                             != rod_sign,
+                            # which rod species fills this run, and how
+                            # many of its repeats (multi-species builds)
+                            "species": self.run_species[k_run],
+                            "n_repeats": self.run_repeats[k_run],
                         }
                     )
 
@@ -1060,6 +1138,29 @@ class _RodBuild:
         self._arm_local_reflected = (
             self._arm_local * self._reflect if len(self._arm_local) else self._arm_local
         )
+        # the same placement data for every rod species, index-aligned
+        # with self.rods (species 0 is the attributes above)
+        self._templates: list[dict] = []
+        for species_rod in self.rods:
+            arm_local = np.array([vec for _, vec in species_rod.arms])
+            self._templates.append(
+                {
+                    "rod": species_rod,
+                    "n_atoms": len(species_rod.positions),
+                    "period": float(species_rod.repeat.repeat_length),
+                    "radius": [
+                        _covalent_radius(symbol)
+                        for symbol in species_rod.repeat.symbols
+                    ],
+                    "arm_rows": [row for row, _ in species_rod.arms],
+                    "positions": species_rod.positions,
+                    "positions_reflected": species_rod.positions * self._reflect,
+                    "arm_local": arm_local,
+                    "arm_local_reflected": (
+                        arm_local * self._reflect if len(arm_local) else arm_local
+                    ),
+                }
+            )
         # rods placed this build: one per helical run (etb: several),
         # a single rod otherwise
         self.n_rods = len(self.rod_specs) if self.helical else 1
@@ -1077,7 +1178,8 @@ class _RodBuild:
                 if self.helical
                 else list(_run_nodes(topology, a_run).slots)
             )
-            self.repeat_slot.append(nodes * (self.n_repeats // len(nodes)))
+            run_repeats = self.run_repeats[run_index_of[id(a_run)]]
+            self.repeat_slot.append(nodes * (run_repeats // len(nodes)))
         self.port_budget = self._port_budget(topology)
         # the port layout is fixed for the whole optimization; evaluate
         # fills this on its first call and reuses it every one after
@@ -1087,11 +1189,74 @@ class _RodBuild:
             spec["screw_mats"] = _screw_matrices(
                 spec["screw_rad"],
                 self.families[spec["family"]]["axis_hat"],
-                self.n_repeats,
+                spec["n_repeats"],
             )
+        # where each placed rod's atoms start in the flat rod-atom array,
+        # and per rod atom: its covalent radius and the blueprint node
+        # slot its repeat fills. One species makes these exactly the
+        # ri * n_repeats * n_atoms layout of a uniform build.
+        layout = (
+            [(spec["species"], spec["n_repeats"]) for spec in self.rod_specs]
+            if self.helical
+            else [(0, self.n_repeats)]
+        )
+        offset = 0
+        atom_radius: list[float] = []
+        atom_slot: list[int] = []
+        self.rod_offsets: list[int] = []
+        for ri, (rod_species, repeats) in enumerate(layout):
+            template = self._templates[rod_species]
+            self.rod_offsets.append(offset)
+            for n in range(repeats):
+                atom_radius.extend(template["radius"])
+                atom_slot.extend([self.repeat_slot[ri][n]] * template["n_atoms"])
+            offset += repeats * template["n_atoms"]
+        self.rod_layout = layout
+        self.n_rod_atoms = offset
+        self._rod_atom_radius = atom_radius
+        self._rod_atom_slot = atom_slot
         self._screw_mats = _screw_matrices(
             self.screw_rad, self.axis_hat, self.n_repeats
         )
+
+    def _family_pin(
+        self,
+        topology: Topology,
+        direction: tuple[int, int, int],
+        runs: list[SlotRun | HelicalRun],
+        run_index_of: dict[int, int],
+    ) -> float:
+        """The run period a direction family's rods pin, several species.
+
+        Every run along one direction shares one cell length, so each
+        rod on it must span the same period with its own repeats
+        (``n_repeats x repeat_length``). Two species that disagree by
+        more than :data:`MULTI_ROD_PIN_TOLERANCE` cannot both close their
+        continuation across the cell boundary, and the build is refused
+        rather than strained; within the tolerance the family pins the
+        mean, so no rod's continuation is off by more than half of it.
+        """
+        # keyed by species index: species are told apart by identity, and
+        # two distinct rods may well share a name
+        lengths: dict[int, float] = {}
+        for a_run in runs:
+            k = run_index_of[id(a_run)]
+            species_rod = self.rods[self.run_species[k]]
+            lengths[self.run_species[k]] = self.run_repeats[k] * float(
+                species_rod.repeat.repeat_length
+            )
+        values = list(lengths.values())
+        if max(values) - min(values) > MULTI_ROD_PIN_TOLERANCE:
+            spans = ", ".join(
+                f"{self.rods[index].name} {value:.3f} A"
+                for index, value in lengths.items()
+            )
+            raise AlignmentError(
+                f"Rod species on direction {direction} of {topology.name!r} "
+                f"pin its period to different lengths ({spans}); one cell "
+                f"cannot hold both (tolerance {MULTI_ROD_PIN_TOLERANCE} A)."
+            )
+        return float(np.mean(values))
 
     def _port_budget(self, topology: Topology) -> dict[tuple[int, int], int]:
         """How many bonds the blueprint expects between each slot pair.
@@ -1161,16 +1326,21 @@ class _RodBuild:
         # below either way, so only the free ones see it.
         factors = np.broadcast_to(np.asarray(scale, dtype=float), (3,))
         cell = self.blueprint * factors[:, None]
+        stretched: set[tuple[int, int, int]] = set()
         for family in self.families:
             axis_index = family["axis_index"]
             if axis_index is not None:
                 cell[axis_index] = family["axis_hat"] * (
-                    self.axis_length / family["multiple"]
+                    family["axis_length"] / family["multiple"]
                 )
                 continue
             # a diagonal family stretches along its own direction rather
             # than along a row, so it has no per-row factor to use: the
-            # mean is the only isotropic reading of an anisotropic scale
+            # mean is the only isotropic reading of an anisotropic scale.
+            # Several species' families on one diagonal stretch it once.
+            if family["direction"] in stretched:
+                continue
+            stretched.add(family["direction"])
             mean_scale = float(factors.mean())
             axis_hat = family["axis_hat"]
             along = self.blueprint @ axis_hat  # each row's share of the pin
@@ -1212,18 +1382,22 @@ class _RodBuild:
         axis_hat: np.ndarray,
         mats: np.ndarray | None,
         n: int,
+        period: float | None = None,
     ) -> np.ndarray:
         """The nth screw image about a given axis line: rotate the
         perpendicular part of (points - axis_point) by the nth
         precomputed screw rotation (``_screw_matrices``; None for a
         screwless rod), keep the axial part, then translate n*period
-        along the axis."""
+        along the axis (the build's rod period unless a species' own
+        is given)."""
+        if period is None:
+            period = self.period
         rel = points - axis_point
         axial = (rel @ axis_hat)[:, None] * axis_hat
         perp = rel - axial
         if mats is not None:
             perp = perp @ mats[n].T
-        return np.asarray(axis_point + axial + perp + n * self.period * axis_hat)
+        return np.asarray(axis_point + axial + perp + n * period * axis_hat)
 
     def evaluate(
         self,
@@ -1259,13 +1433,21 @@ class _RodBuild:
             # handedness, then screw n_repeats copies about the run's own
             # axis line. Lateral linkers are placed once (not screwed).
             linker_cell = cell_full
-            rod_positions = np.empty(
-                (len(self.rod_specs) * self.n_repeats * n_atoms, 3)
-            )
+            rod_positions = np.empty((self.n_rod_atoms, 3))
             for ri, spec in enumerate(self.rod_specs):
+                species = self._templates[spec["species"]]
+                n_atoms = species["n_atoms"]
                 family = self.families[spec["family"]]
                 axis_hat, e1, e2 = family["axis_hat"], family["e1"], family["e2"]
                 theta_f = float(thetas[spec["family"]])
+                if self.multi_species and spec["reflect"]:
+                    # the reflected template is the mirror image about
+                    # the plane through the axis and the node, so its
+                    # rotation is mirrored too: azimuth offset d -> -d.
+                    # Without it a shared theta only fits a rod whose
+                    # frame puts its arms symmetric about azimuth 0 (the
+                    # one-species path keeps +theta, bit-for-bit).
+                    theta_f = -theta_f
                 z0_f = float(z0s[spec["family"]])
                 axis_point = spec["axis_point_frac"] @ cell_full
                 node_cart = spec["node_frac"] @ cell_full
@@ -1273,10 +1455,14 @@ class _RodBuild:
                 phi0 = float(np.arctan2(rel @ e2, rel @ e1))
                 z_node = float(node_cart @ axis_hat)
                 template = (
-                    self._positions_reflected if spec["reflect"] else self.rod.positions
+                    species["positions_reflected"]
+                    if spec["reflect"]
+                    else species["positions"]
                 )
                 arm_local = (
-                    self._arm_local_reflected if spec["reflect"] else self._arm_local
+                    species["arm_local_reflected"]
+                    if spec["reflect"]
+                    else species["arm_local"]
                 )
                 screw_mats = spec["screw_mats"]
                 rod0 = self._embed(template, phi0 + theta_f, family) + (
@@ -1287,18 +1473,18 @@ class _RodBuild:
                     if len(arm_local)
                     else np.empty((0, 3))
                 )
-                base = ri * self.n_repeats * n_atoms
-                for n in range(self.n_repeats):
+                base = self.rod_offsets[ri]
+                for n in range(spec["n_repeats"]):
                     start = base + n * n_atoms
                     rod_positions[start : start + n_atoms] = self._screw_about(
-                        rod0, axis_point, axis_hat, screw_mats, n
+                        rod0, axis_point, axis_hat, screw_mats, n, species["period"]
                     )
                     arm_vec_n = (
                         arm_vec0 @ screw_mats[n].T
                         if screw_mats is not None and len(arm_vec0)
                         else arm_vec0
                     )
-                    for k, row in enumerate(self._arm_rows):
+                    for k, row in enumerate(species["arm_rows"]):
                         arms.append(
                             (start + row, rod_positions[start + row] + arm_vec_n[k])
                         )
@@ -1382,16 +1568,12 @@ class _RodBuild:
         # or an SBU dummy. Ports pair with each other - rod to linker,
         # but also linker to linker, which every polytopic lateral net
         # needs (#168) - and the two anchors behind a paired couple bond.
-        per_rod = self.n_repeats * n_atoms
         tips = [tip for _, tip in arms]
         anchors = [rod_positions[atom_index] for atom_index, _ in arms]
-        radii = [self._rod_radius[atom_index % n_atoms] for atom_index, _ in arms]
+        radii = [self._rod_atom_radius[atom_index] for atom_index, _ in arms]
         # the blueprint slot behind each port: the node slot this rod
         # repeat fills, or the lateral slot this linker sits on
-        slots = [
-            self.repeat_slot[atom_index // per_rod][(atom_index % per_rod) // n_atoms]
-            for atom_index, _ in arms
-        ]
+        slots = [self._rod_atom_slot[atom_index] for atom_index, _ in arms]
         owners: list[tuple[int, ...]] = [
             (_ROD_PORT, atom_index) for atom_index, _ in arms
         ]
@@ -1458,6 +1640,26 @@ class _RodBuild:
             scale = np.asarray(params[:n_scale], dtype=float)
         return scale, rest[:, 0], rest[:, 1]
 
+    def family_species(self, family_index: int) -> int:
+        """Rod species of a direction family's first placed rod (0 for a
+        straight or one-species build)."""
+        for spec in self.rod_specs:
+            if spec["family"] == family_index:
+                return int(spec["species"])
+        return 0
+
+    def phase_span(self, family_index: int) -> float:
+        """Axial phase range the coarse grid sweeps for one family: one
+        chemical repeat of the rod on it, beyond which it maps onto
+        itself. Species sharing a family share its phase, so a mixed
+        family sweeps the longest of their repeats."""
+        species = {
+            spec["species"] for spec in self.rod_specs if spec["family"] == family_index
+        } or {0}
+        return max(
+            float(self._templates[k]["rod"].repeat.repeat_length) for k in species
+        )
+
     @property
     def n_scale(self) -> int:
         """Scale parameters at the head of the vector: 1 or 3."""
@@ -1496,10 +1698,13 @@ class _RodBuild:
             node_radius = float(
                 np.linalg.norm(rel - (rel @ self.axis_hat) * self.axis_hat)
             )
+            # (the first placed rod's own species; one species: self.rod)
+            first = self._templates[spec["species"]]
+            rows, positions = first["arm_rows"], first["positions"]
             rod_radius = (
-                float(np.linalg.norm(self.rod.positions[self._arm_rows[0]][:2]))
-                if self._arm_rows
-                else float(np.linalg.norm(self.rod.positions[0][:2]))
+                float(np.linalg.norm(positions[rows[0]][:2]))
+                if rows
+                else float(np.linalg.norm(positions[0][:2]))
             )
             scale0 = rod_radius / node_radius if node_radius > 1e-9 else 1.0
         elif self.axis_index is None:
@@ -1560,7 +1765,20 @@ class _RodBuild:
         head = [scale0] * self.n_scale
         tail = [0.0] * self.n_slot_free
         if self.helical:
-            per_family = [0.0, -z_arms] * self.n_families
+            if self.multi_species:
+                # each family starts from its own (first) rod's arm height
+                per_family = []
+                for family_index in range(self.n_families):
+                    species = self._templates[self.family_species(family_index)]
+                    rows = species["arm_rows"]
+                    z_family = (
+                        float(np.mean([species["positions"][row][2] for row in rows]))
+                        if rows
+                        else 0.0
+                    )
+                    per_family.extend([0.0, -z_family])
+            else:
+                per_family = [0.0, -z_arms] * self.n_families
             return np.array([*head, *per_family, *tail])
         cell_p = self._cell_one_period(scale0)
         z_node = float((self.node_center_frac @ cell_p) @ self.axis_hat)
@@ -1640,18 +1858,16 @@ class _RodBuild:
         multi-rod net different rods can still clash - and each linker
         placement is another.
         """
-        n_atoms = len(self.rod.positions)
         coords = [placed["rod_positions"]]
         labels = [
             np.concatenate(
                 [
-                    np.full(self.n_repeats * n_atoms, -(ri + 1))
-                    for ri in range(self.n_rods)
+                    np.full(repeats * self._templates[species]["n_atoms"], -(ri + 1))
+                    for ri, (species, repeats) in enumerate(self.rod_layout)
                 ]
             )
         ]
-        rod_radii = np.asarray(self._rod_radius, dtype=float)
-        radii = [np.tile(rod_radii, self.n_rods * self.n_repeats)]
+        radii = [np.asarray(self._rod_atom_radius, dtype=float)]
         for p_index, placement in enumerate(placed["placements"]):
             species = self.species[placement["species"]]
             reals = placement["coords"][species.real_rows]
@@ -1686,30 +1902,36 @@ class _RodBuild:
         return total / 2.0
 
 
-def _typed_repeat_molgraph(build: _RodBuild, result: dict):
+def _typed_repeat_molgraph(build: _RodBuild, result: dict, ri: int = 0):
     """UFF-typed molgraph of one placed rod repeat.
 
     The repeat is typed like any fragment: its molecule plus X dummies
     at the arm tips and at the axial continuation midpoints, through
     ``fragment_to_molgraph`` (X -> H for typing, dummies stripped).
+    ``ri`` picks the placed rod whose first repeat is typed (the first
+    rod of each species in a multi-species build).
     """
     from autografs.utils import fragment_to_molgraph
 
-    n_atoms = len(build.rod.positions)
-    positions = result["rod_positions"][:n_atoms]
-    species = list(build.rod.repeat.symbols)
-    coords = [positions[i] for i in range(n_atoms)]
-    for _atom_index, tip in result["arms"][: len(build.rod.arms)]:
-        species.append("X")
-        coords.append(tip)
+    species_index, n_repeats = build.rod_layout[ri]
+    rod = build.rods[species_index]
+    offset = build.rod_offsets[ri]
+    n_atoms = len(rod.positions)
     full = result["rod_positions"]
-    for a, b, m in build.rod.bonds:
-        if m != 0:
-            partner = (0 + m) % build.n_repeats * n_atoms + b
+    positions = full[offset : offset + n_atoms]
+    species = list(rod.repeat.symbols)
+    coords = [positions[i] for i in range(n_atoms)]
+    for atom_index, tip in result["arms"]:
+        if offset <= atom_index < offset + n_atoms:
             species.append("X")
-            coords.append(0.5 * (full[a] + full[partner]))
+            coords.append(tip)
+    for a, b, m in rod.bonds:
+        if m != 0:
+            partner = offset + (0 + m) % n_repeats * n_atoms + b
+            species.append("X")
+            coords.append(0.5 * (full[offset + a] + full[partner]))
     molecule = Molecule(species, coords, site_properties={"tags": [0] * len(species)})
-    return fragment_to_molgraph(Fragment(atoms=molecule, name=build.rod.name))
+    return fragment_to_molgraph(Fragment(atoms=molecule, name=rod.name))
 
 
 def _select_runs(
@@ -1956,9 +2178,143 @@ def _validate_linkers(
     return per_slot
 
 
+#: What ``build_rod_framework`` accepts as ``rod``: one rod, a list of rod
+#: species (runs assigned by screw), or an explicit mapping from a run -
+#: or a tuple of runs, a *run group* - to the rod filling it. (Typing
+#: only: autografs.rods is imported lazily here.)
+if TYPE_CHECKING:
+    RodSpec = (
+        RodFragment
+        | list[RodFragment]
+        | tuple[RodFragment, ...]
+        | dict[
+            SlotRun | HelicalRun | tuple[SlotRun | HelicalRun, ...],
+            RodFragment,
+        ]
+    )
+
+
+def _rod_fits_run(a_run: SlotRun | HelicalRun, rod: RodFragment) -> bool:
+    """Does this rod's screw match this helical run's (``_select_runs``'
+    criterion: node count and screw magnitude, the hand being handled by
+    reflection)? A diagonal run is matched on its primitive order, as
+    ``rod_fits_topology`` does. Straight runs are not judged here."""
+    if not isinstance(a_run, HelicalRun):
+        return True
+    order = (
+        a_run.primitive_screw_order
+        if _run_axis(a_run)[0] is None
+        else a_run.screw_order
+    )
+    return (
+        order == rod.repeat.screw_order
+        and abs(abs(a_run.screw_angle) - abs(rod.repeat.screw_angle)) <= 5.0
+    )
+
+
+def _resolve_rod_species(
+    topology: Topology, spec: RodSpec
+) -> tuple[list[RodFragment], list[SlotRun | HelicalRun], list[int]]:
+    """(rod species, runs, species index per run) for a multi-species call.
+
+    A **list** of rods assigns each species every helical run its screw
+    fits (``_select_runs``, per species). Two species fitting the same
+    run is ambiguous - no geometric criterion tells which one a channel
+    should hold - and is refused with a pointer to the explicit form,
+    as is a species fitting no helical run at all.
+
+    A **mapping** names the runs outright: ``{run: rod}`` or, for a run
+    group, ``{(run_a, run_b, ...): rod}``. Every helical run's screw
+    must fit its rod. Species are told apart by identity, so passing the
+    same RodFragment object twice is one species on several runs.
+
+    Runs are checked disjoint: no blueprint slot may belong to two runs.
+    """
+    from autografs.rods import STRAIGHT_SCREW_TOL, RodFragment
+
+    rods: list[RodFragment] = []
+    index_of: dict[int, int] = {}
+
+    def species_of(candidate: object) -> int:
+        if not isinstance(candidate, RodFragment):
+            raise TypeError(
+                f"Rod species must be RodFragment objects, got {type(candidate)!r}."
+            )
+        if id(candidate) not in index_of:
+            index_of[id(candidate)] = len(rods)
+            rods.append(candidate)
+        return index_of[id(candidate)]
+
+    runs: list[SlotRun | HelicalRun] = []
+    run_species: list[int] = []
+    if isinstance(spec, dict):
+        for key, species_rod in spec.items():
+            group = list(key) if isinstance(key, (tuple, frozenset)) else [key]
+            k = species_of(species_rod)
+            for a_run in group:
+                if not isinstance(a_run, (SlotRun, HelicalRun)):
+                    raise TypeError(
+                        "Rod mapping keys must be runs (SlotRun / HelicalRun) "
+                        f"or tuples of runs, got {type(a_run)!r}."
+                    )
+                if isinstance(a_run, HelicalRun) and not _rod_fits_run(
+                    a_run, species_rod
+                ):
+                    raise AlignmentError(
+                        f"Rod {species_rod.name!r} "
+                        f"({species_rod.repeat.screw_order}-fold, "
+                        f"{species_rod.repeat.screw_angle:.1f} deg) does not fit "
+                        f"the {a_run.screw_order}-fold "
+                        f"{a_run.screw_angle:.1f} deg run it is mapped to on "
+                        f"{topology.name!r}."
+                    )
+                runs.append(a_run)
+                run_species.append(k)
+    else:
+        claimed: dict[frozenset[int], str] = {}
+        assert not isinstance(spec, RodFragment)
+        for species_rod in spec:
+            k = species_of(species_rod)
+            helical = (
+                species_rod.repeat.screw_order > 1
+                and abs(species_rod.repeat.screw_angle) > STRAIGHT_SCREW_TOL
+            )
+            selected = _select_runs(topology, species_rod, helical) if helical else []
+            if not selected or not all(isinstance(r, HelicalRun) for r in selected):
+                raise AlignmentError(
+                    f"Rod {species_rod.name!r} fits no helical run of "
+                    f"{topology.name!r}; assigning several rod species by screw "
+                    "needs every one of them helical. Pass a {run: rod} "
+                    "mapping to place them explicitly."
+                )
+            for a_run in selected:
+                nodes = frozenset(a_run.slots)
+                if nodes in claimed:
+                    raise AlignmentError(
+                        f"Rods {claimed[nodes]!r} and {species_rod.name!r} both "
+                        f"fit the same helical runs of {topology.name!r}; which "
+                        "species fills which channel is ambiguous. Pass an "
+                        "explicit {run: rod} mapping."
+                    )
+                claimed[nodes] = species_rod.name
+                runs.append(a_run)
+                run_species.append(k)
+    if not runs:
+        raise ValueError("No rod species given.")
+    owner: dict[int, int] = {}
+    for k_run, a_run in enumerate(runs):
+        for slot in a_run.slots:
+            if owner.setdefault(slot, k_run) != k_run:
+                raise AlignmentError(
+                    f"Slot {slot} of {topology.name!r} lies on two of the "
+                    "given rod runs; each slot can hold one rod."
+                )
+    return rods, runs, run_species
+
+
 def build_rod_framework(
     topology: Topology,
-    rod: RodFragment,
+    rod: RodSpec,
     linkers: Fragment | dict[Fragment | int, Fragment | None],
     run: SlotRun | HelicalRun | None = None,
     max_rmsd: float = DEFAULT_MAX_RMSD,
@@ -1982,7 +2338,15 @@ def build_rod_framework(
     rod : RodFragment
         A harvested rod (``HarvestResult.rods`` / ``load_rods``),
         straight or helical (``screw_order``/``screw_angle``), carrying
-        its internal bond graph.
+        its internal bond graph. Several rod **species** may be given
+        instead: a list (each species takes every helical run its screw
+        fits; two species fitting the same run is refused as ambiguous)
+        or an explicit mapping ``{run: rod}`` / ``{(run, ...): rod}``.
+        Multi-species builds place one rod per run on helical runs only,
+        each species with its own rotation and axial phase; species on
+        one run direction must pin it to the same length (within
+        :data:`MULTI_ROD_PIN_TOLERANCE`) or the build is refused. A
+        single rod - or a one-element list - is the plain build.
     linkers : Fragment or dict
         The finite SBUs filling the non-run (lateral) slots: one
         Fragment for all of them, or a mapping keyed by slot type
@@ -2041,13 +2405,37 @@ def build_rod_framework(
     """
     from autografs.utils import find_element_cutoffs, load_uff_lib
 
-    if not rod.bonds:
-        raise AlignmentError(
-            f"Rod {rod.name!r} carries no internal bond graph; re-harvest "
-            "with a current AuToGraFS (RodFragment.bonds is required)."
-        )
-    if not rod.arms:
-        raise AlignmentError(f"Rod {rod.name!r} has no connection arms.")
+    # several rod species: a list (runs assigned by screw) or an explicit
+    # run -> rod mapping. Anything that resolves to one rod on one run
+    # falls through to the single-species path unchanged.
+    rods: list[RodFragment] | None = None
+    run_species: list[int] | None = None
+    multi_runs: list[SlotRun | HelicalRun] = []
+    if isinstance(rod, (list, tuple)) and len(rod) == 1:
+        rod = rod[0]  # one species in a list is the plain call
+    if isinstance(rod, (list, tuple, dict)):
+        if run is not None:
+            raise ValueError(
+                "run= selects the run of a single rod; with several rod "
+                "species pass a {run: rod} mapping instead."
+            )
+        rods, multi_runs, run_species = _resolve_rod_species(topology, rod)
+        if len(rods) == 1 and len(multi_runs) <= 1:
+            rod = rods[0]
+            run = multi_runs[0] if multi_runs else None
+            rods, run_species = None, None
+        else:
+            rod = rods[0]
+    assert not isinstance(rod, (list, tuple, dict))
+    for species_rod in rods if rods is not None else [rod]:
+        if not species_rod.bonds:
+            raise AlignmentError(
+                f"Rod {species_rod.name!r} carries no internal bond graph; "
+                "re-harvest with a current AuToGraFS (RodFragment.bonds is "
+                "required)."
+            )
+        if not species_rod.arms:
+            raise AlignmentError(f"Rod {species_rod.name!r} has no connection arms.")
     if scale_band is not None and initial_scale is None:
         raise ValueError("scale_band needs initial_scale as its reference")
 
@@ -2056,10 +2444,15 @@ def build_rod_framework(
     rod_is_helical = (
         rod.repeat.screw_order > 1 and abs(rod.repeat.screw_angle) > STRAIGHT_SCREW_TOL
     )
-    runs = [run] if run is not None else _select_runs(topology, rod, rod_is_helical)
+    if rods is None or run_species is None:
+        runs = [run] if run is not None else _select_runs(topology, rod, rod_is_helical)
+        run_rods = [rod] * len(runs)
+    else:
+        runs = multi_runs
+        run_rods = [rods[k] for k in run_species]
     run_slots = {s for a_run in runs for s in a_run.slots}
     adjacency = _slot_adjacency(topology)
-    for a_run in runs:
+    for a_run, rod_on_run in zip(runs, run_rods, strict=True):
         # a run follows a cell axis (several *different* ones across
         # runs is fine - that is a woven packing), possibly closing only
         # after a multiple of cells along it, or a lattice diagonal
@@ -2099,14 +2492,14 @@ def build_rod_framework(
             # to need it.
             copies, _repeats = _repeat_counts(
                 max(len(node_slots), 1),
-                rod.repeat.screw_order,
-                _min_safe_repeats(rod),
+                rod_on_run.repeat.screw_order,
+                _min_safe_repeats(rod_on_run),
             )
             if copies != 1:
                 raise AlignmentError(
                     f"The diagonal run {a_run.direction} of {topology.name!r} "
                     f"carries {len(node_slots)} point-of-extension node(s) per "
-                    f"period, so rod {rod.name!r} would need {copies} periods "
+                    f"period, so rod {rod_on_run.name!r} would need {copies} periods "
                     "stacked along the diagonal - a supercell transformation "
                     "rod building does not do. A run chaining more nodes per "
                     "period (or a rod whose bonds stay distinct over fewer "
@@ -2140,10 +2533,10 @@ def build_rod_framework(
                     f"{topology.name!r} are not related by a constant "
                     "rotation about its axis; no single rod can fill them."
                 )
-            if not _screw_fits(nodes, rod.repeat.screw_angle):
+            if not _screw_fits(nodes, rod_on_run.repeat.screw_angle):
                 turns = ", ".join(f"{r:.1f}" for r in nodes.rotations)
                 raise AlignmentError(
-                    f"Rod {rod.name!r} turns {rod.repeat.screw_angle:.1f} deg "
+                    f"Rod {rod_on_run.name!r} turns {rod_on_run.repeat.screw_angle:.1f} deg "
                     f"per repeat but this run of {topology.name!r} turns "
                     f"{turns} deg between consecutive node slots."
                 )
@@ -2154,9 +2547,9 @@ def build_rod_framework(
             # blueprint node can sit on a run with any local geometry.
             degree = len(topology.slots[node].atoms.indices_from_symbol("X"))
             consumed = sum(1 for nb in adjacency[node] if nb in run_slots)
-            if len(rod.arms) != degree - consumed:
+            if len(rod_on_run.arms) != degree - consumed:
                 raise AlignmentError(
-                    f"Rod {rod.name!r} carries {len(rod.arms)} arms per "
+                    f"Rod {rod_on_run.name!r} carries {len(rod_on_run.arms)} arms per "
                     f"repeat but node slot {node} of this run expects "
                     f"{degree - consumed} lateral connections."
                 )
@@ -2164,12 +2557,24 @@ def build_rod_framework(
     lateral_slots = [s for s in range(len(topology.slots)) if s not in run_slots]
     per_slot = _validate_linkers(topology, linkers, lateral_slots)
 
+    if run_species is not None:
+        # several species place one rod per run, all on one blueprint
+        # period: only the helical path does that (a straight run is
+        # supercelled along its own axis, one rod for the whole build)
+        if not all(isinstance(a_run, HelicalRun) for a_run in runs):
+            raise AlignmentError(
+                "Several rod species (or one rod on several explicitly "
+                "mapped runs) are supported on helical runs only; a straight "
+                "run is supercelled along its own axis around a single rod."
+            )
     build = _RodBuild(
         topology,
         rod,
         per_slot,
         runs if len(runs) > 1 else runs[0],
         relax_embedding=relax_embedding,
+        rods=rods,
+        run_species=run_species,
     )
     # a caller who knows the blueprint's true size (a self-derived
     # blueprint is at the crystal's own scale by construction) starts
@@ -2190,11 +2595,9 @@ def build_rod_framework(
     def solve() -> Any:
         start = build.initial_guess()
         angles = np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False)
-        phases = np.linspace(
-            0.0, float(build.rod.repeat.repeat_length), 8, endpoint=False
-        )
         head = build.n_scale
         for family in range(build.n_families):
+            phases = np.linspace(0.0, build.phase_span(family), 8, endpoint=False)
             base_z = float(start[head + 1 + 2 * family])
 
             def value_at(
@@ -2299,7 +2702,12 @@ def build_rod_framework(
         )
 
     graph = _assemble_graph(build, placed, find_element_cutoffs, load_uff_lib)
-    framework = Framework(graph, name=f"{topology.name}_{rod.name}")
+    rod_name = (
+        rod.name
+        if rods is None
+        else "+".join(dict.fromkeys(species_rod.name for species_rod in rods))
+    )
+    framework = Framework(graph, name=f"{topology.name}_{rod_name}")
     if min_distance is not None:
         contact = framework.min_contact(cutoff=min_distance)
         if contact < min_distance:
@@ -2313,8 +2721,11 @@ def build_rod_framework(
 
         # a caller-chosen run is the blueprint the build answers to;
         # detection stays the reference only when the run was detected
-        # here too (a self-blueprint has nothing detection can read)
-        _verify_net(framework, topology, list(build.runs) if run is not None else None)
+        # here too (a self-blueprint has nothing detection can read). A
+        # multi-species build answers to exactly the runs its species
+        # were assigned, so it is verified against those.
+        explicit = run is not None or run_species is not None
+        _verify_net(framework, topology, list(build.runs) if explicit else None)
     return framework
 
 
@@ -2337,38 +2748,49 @@ def _assemble_graph(build: _RodBuild, result: dict, find_cutoffs, load_uff):
     graph = networkx.Graph(cell=result["cell"], rod_build=True)
     if build.empty_slots:
         graph.graph["rod_empty_slots"] = list(build.empty_slots)
-    n_atoms = len(build.rod.positions)
-
-    # rod atoms: typed once on the first repeat, replicated across every
-    # repeat of every rod (a multi-rod net places one rod per helical
-    # run; each rod-repeat is its own slot so verify_net can tell them
-    # apart). Global atom ids match result["rod_positions"] indices, so
-    # the optimizer's matching (which uses those) wires up directly.
-    rod_molgraph = _typed_repeat_molgraph(build, result)
-    rod_types = [rod_molgraph.molecule[i].properties["ufftype"] for i in range(n_atoms)]
-    per_rod = build.n_repeats * n_atoms
-    for ri in range(build.n_rods):
-        for n in range(build.n_repeats):
-            start = ri * per_rod + n * n_atoms
+    # rod atoms: typed once on the first repeat of each species,
+    # replicated across every repeat of every rod (a multi-rod net places
+    # one rod per helical run; each rod-repeat is its own slot so
+    # verify_net can tell them apart). Global atom ids match
+    # result["rod_positions"] indices, so the optimizer's matching (which
+    # uses those) wires up directly.
+    rod_types: dict[int, list[str]] = {}
+    for ri, (species_index, _repeats) in enumerate(build.rod_layout):
+        if species_index not in rod_types:
+            molgraph = _typed_repeat_molgraph(build, result, ri)
+            rod_types[species_index] = [
+                molgraph.molecule[i].properties["ufftype"]
+                for i in range(len(build.rods[species_index].positions))
+            ]
+    slot_id = 0
+    for ri, (species_index, n_repeats) in enumerate(build.rod_layout):
+        rod = build.rods[species_index]
+        n_atoms = len(rod.positions)
+        for n in range(n_repeats):
+            start = build.rod_offsets[ri] + n * n_atoms
             for i in range(n_atoms):
                 graph.add_node(
                     start + i,
-                    symbol=build.rod.repeat.symbols[i],
+                    symbol=rod.repeat.symbols[i],
                     coord=result["rod_positions"][start + i],
                     tag=0,
-                    ufftype=rod_types[i],
-                    slot=ri * build.n_repeats + n,
-                    sbu=build.rod.name,
+                    ufftype=rod_types[species_index][i],
+                    slot=slot_id,
+                    sbu=rod.name,
                 )
-    for ri in range(build.n_rods):
-        for n in range(build.n_repeats):
-            start = ri * per_rod + n * n_atoms
-            for a, b, m in build.rod.bonds:
-                partner_start = ri * per_rod + ((n + m) % build.n_repeats) * n_atoms
+            slot_id += 1
+    for ri, (species_index, n_repeats) in enumerate(build.rod_layout):
+        rod = build.rods[species_index]
+        n_atoms = len(rod.positions)
+        for n in range(n_repeats):
+            start = build.rod_offsets[ri] + n * n_atoms
+            for a, b, m in rod.bonds:
+                partner_start = build.rod_offsets[ri] + ((n + m) % n_repeats) * n_atoms
                 graph.add_edge(start + a, partner_start + b, bond_order=1.0)
 
     # linkers: one molgraph per placement for types, bonds and orders
-    offset = build.n_rods * per_rod
+    offset = build.n_rod_atoms
+    n_rod_slots = slot_id
     anchor_nodes: list[dict[int, int]] = []
     for p_index, placement in enumerate(result["placements"]):
         linker = build.species[placement["species"]]
@@ -2384,7 +2806,7 @@ def _assemble_graph(build: _RodBuild, result: dict, find_cutoffs, load_uff):
                 coord=np.asarray(molecule[i].coords),
                 tag=0,
                 ufftype=molecule[i].properties["ufftype"],
-                slot=build.n_rods * build.n_repeats + p_index,
+                slot=n_rod_slots + p_index,
                 sbu=linker.fragment.name,
             )
             row_to_node[i] = offset + i
