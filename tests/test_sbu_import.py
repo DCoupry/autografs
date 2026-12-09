@@ -288,3 +288,57 @@ class TestBuild:
         assert 12.8 < abc[0] < 13.0
         assert framework.structure.composition.formula == "Zn4 H12 C24 O13"
         assert framework.validate().ok
+
+
+def _bipyridine(library):
+    shipped = library["Bipyridine_linear"]
+    real = [i for i, s in enumerate(shipped.atoms) if s.specie.symbol != "X"]
+    return Molecule(
+        [shipped.atoms[i].specie.symbol for i in real],
+        [shipped.atoms[i].coords for i in real],
+    )
+
+
+class TestSiteConsistency:
+    """Review findings on PR #245: overlapping or duplicate sites raise."""
+
+    def test_explicit_anchor_on_detected_site_is_rejected(self, library):
+        mol = _bipyridine(library)
+        n_index = [i for i, s in enumerate(mol) if s.specie.symbol == "N"][0]
+        with pytest.raises(ValueError, match="already a detected binding site"):
+            fragment_from_molecule(mol, anchors=[n_index])
+        # without the detector the same anchor is legitimate
+        fragment = fragment_from_molecule(mol, binding_groups=(), anchors=[n_index])
+        assert len(_dummies(fragment)) == 1
+
+    @pytest.mark.parametrize("order", [[0, 6], [6, 0]])
+    def test_overlap_is_order_independent(self, order):
+        # C0 is bonded to H6: anchoring both must fail whichever comes first
+        mol = benzene()
+        assert mol[6].specie.symbol == "H"
+        assert mol.get_distance(0, 6) < 1.2
+        with pytest.raises(ValueError):
+            fragment_from_molecule(mol, binding_groups=(), anchors=order)
+
+    def test_hydrogen_anchor_is_rejected(self):
+        with pytest.raises(ValueError, match="hydrogen"):
+            fragment_from_molecule(benzene(), binding_groups=(), anchors=[6])
+
+    def test_malonate_two_dummies_on_one_anchor(self):
+        # CH2(COO)2: both carboxylates hang off one backbone carbon
+        species = ["C", "H", "H"]
+        coords = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.09], [0.0, 0.0, -1.09]]
+        for sign in (1.0, -1.0):
+            species.append("C")
+            coords.append([sign * 1.25, -0.85, 0.0])
+            for o in ([sign * 2.45, -0.5, 0.0], [sign * 1.5, -2.07, 0.0]):
+                species.append("O")
+                coords.append(o)
+        mol = Molecule(species, coords)
+        sites = find_binding_sites(mol)
+        assert [s.kind for s in sites] == ["carboxylate", "carboxylate"]
+        assert sites[0].anchor == sites[1].anchor == 0
+        fragment = fragment_from_molecule(mol)
+        assert _formula(fragment) == "X2 H2 C1"
+        dummies = _dummies(fragment)
+        assert np.linalg.norm(dummies[0] - dummies[1]) > 1.0

@@ -302,26 +302,45 @@ def find_binding_sites(
     if len(set(anchor_list)) != len(anchor_list):
         raise ValueError(f"duplicate anchor indices in {anchor_list}")
     detected_removed = {i for site in sites for i in site.removed}
+    detected_anchors = {site.anchor for site in sites}
     for index in anchor_list:
         if not 0 <= index < len(symbols):
             raise ValueError(
                 f"anchor index {index} out of range for {len(symbols)} atoms"
+            )
+        if symbols[index] == "H":
+            raise ValueError(
+                f"anchor atom {index} is a hydrogen: anchor its heavy-atom "
+                "neighbour (the H is replaced by the dummy), or turn the H "
+                "into the dummy itself via dummies="
             )
         if index in detected_removed:
             raise ValueError(
                 f"binding sites overlap on atom(s) [{index}]: a detected "
                 "group removes it; restrict binding_groups or the anchors"
             )
-        sites.append(_explicit_anchor(symbols, coords, graph, index))
-    removed: set[int] = set()
-    for site in sites:
-        clash = removed.intersection((site.anchor, *site.removed))
-        if clash:
+        if index in detected_anchors:
+            # the detector already places this atom's connection: a second
+            # dummy would be a duplicate (at the same point for a pyridyl
+            # N), silently raising the unit's connectivity
             raise ValueError(
-                f"binding sites overlap on atom(s) {sorted(clash)}; "
-                "restrict binding_groups or the anchors"
+                f"anchor atom {index} is already a detected binding site; "
+                "drop it from anchors (or restrict binding_groups)"
             )
-        removed.update(site.removed)
+        sites.append(_explicit_anchor(symbols, coords, graph, index))
+    # order-independent consistency: no site may delete an atom another
+    # site anchors on or deletes as well
+    clash: set[int] = set()
+    for a, site in enumerate(sites):
+        for b, other in enumerate(sites):
+            if a == b:
+                continue
+            clash.update(set(other.removed).intersection((site.anchor, *site.removed)))
+    if clash:
+        raise ValueError(
+            f"binding sites overlap on atom(s) {sorted(clash)}; "
+            "restrict binding_groups or the anchors"
+        )
     return sites
 
 
