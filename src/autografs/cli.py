@@ -560,8 +560,9 @@ def choose_sbus(
             console.print(f"  - {label}")
         console.print("Add candidates with [bold]--xyz your_sbus.xyz[/bold].")
         return None
+    proposal = _suggest(session, topology)
     while True:
-        suggested = _offer_suggestion(session, topology)
+        suggested = _offer_suggestion(topology, *proposal)
         if isinstance(suggested, _Cancelled):
             return None
         chosen: dict[Fragment | int, Fragment | str] = {}
@@ -587,22 +588,33 @@ def choose_sbus(
             return chosen
 
 
-def _offer_suggestion(
+def _suggest(
     session: Session, topology: Topology
-) -> dict[Fragment, Fragment] | None | _Cancelled:
-    """Show ``suggest_mappings``' proposal and ask whether to use it.
+) -> tuple[dict[Fragment, Fragment], float | None]:
+    """``suggest_mappings``' proposal, computed once per SBU selection.
 
-    Returns the suggested mapping, None to pick by hand (also when no
-    suggestion exists), or CANCELLED.
+    An empty mapping means no suggestion (also when it raises).
     """
     from autografs import AutografsError
 
     try:
         with console.status("Balancing SBU proportions (suggest_mappings)..."):
-            suggested, spread = session.gen.suggest_mappings(topology)
+            return session.gen.suggest_mappings(topology)
     except (AutografsError, ValueError) as exc:
         console.print(f"[yellow]No suggestion available:[/yellow] {exc}")
-        return None
+        return {}, None
+
+
+def _offer_suggestion(
+    topology: Topology,
+    suggested: dict[Fragment, Fragment],
+    spread: float | None,
+) -> dict[Fragment, Fragment] | None | _Cancelled:
+    """Show a ``suggest_mappings`` proposal and ask whether to use it.
+
+    Returns the suggested mapping, None to pick by hand (also when no
+    suggestion exists), or CANCELLED.
+    """
     if not suggested:
         return None
     console.print(suggestion_table(topology, suggested, spread))

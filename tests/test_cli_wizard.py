@@ -202,7 +202,17 @@ class TestChooseSbus:
             select=["suggested", "suggested"],
             confirm=[False, True],
         )
+        calls = []
+        original = mofgen.suggest_mappings
+
+        def counted(*args, **kwargs):
+            calls.append(1)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(mofgen, "suggest_mappings", counted)
         assert cli.choose_sbus(Session(_gen=mofgen), topology)
+        # the proposal is computed once, not again on every loop-back
+        assert len(calls) == 1
 
     def test_cancel(self, monkeypatch, mofgen):
         _script(monkeypatch, select=[None])
