@@ -101,13 +101,13 @@ class TestSelfSubstitution:
         assert before == (len(mof5), mof5.graph.number_of_edges(), dict(mof5.slots))
 
 
-class TestMixedLinker:
-    @pytest.fixture(scope="class")
-    def mtv(self, mof5, amino_linker):
-        return mof5.supercell(2).substitute(
-            LINKER, amino_linker, fraction=0.5, seed=7
-        )
+@pytest.fixture(scope="module")
+def mtv(mof5, amino_linker):
+    """2x2x2 MOF-5 supercell with half its linkers aminated."""
+    return mof5.supercell(2).substitute(LINKER, amino_linker, fraction=0.5, seed=7)
 
+
+class TestMixedLinker:
     def test_counts_and_formula(self, mof5, mtv):
         names = Counter(mtv.slots.values())
         assert names[NODE] == 8
@@ -160,6 +160,16 @@ class TestMixedLinker:
         assert big.graph.number_of_edges() == 8 * sub.graph.number_of_edges()
         assert networkx.is_connected(big.graph)
 
+    def test_save_load_round_trip(self, mtv, tmp_path):
+        from autografs.framework import Framework
+
+        path = tmp_path / "mtv.json"
+        mtv.save(path)
+        back = Framework.load(path)
+        assert back.slots == mtv.slots
+        assert back.mmtypes == mtv.mmtypes
+        assert back.graph.number_of_edges() == mtv.graph.number_of_edges()
+
     def test_new_atoms_typed(self, mtv):
         nitrogens = [d for _, d in mtv.graph.nodes(data=True) if d["symbol"] == "N"]
         assert nitrogens
@@ -210,7 +220,7 @@ class TestSubstituteErrors:
         # unit bonds to its own periodic image
         linker = slot_of(mof5, LINKER)
         merged = graph.copy()
-        for n, d in merged.nodes(data=True):
+        for _, d in merged.nodes(data=True):
             if d["slot"] == linker:
                 d["slot"] = node
         merged_nodes = nodes | {

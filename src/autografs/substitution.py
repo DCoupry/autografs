@@ -64,6 +64,7 @@ from autografs.alignment import (
     match_directions,
 )
 from autografs.editing import (
+    _axis_rotation,
     _bond_image_shift,
     _copy_graph,
     _reject_rod,
@@ -174,14 +175,6 @@ def _transverse_direction(
     _, singular, vt = np.linalg.svd(offsets, full_matrices=False)
     ratio = float(singular[0] / max(singular[1], 1e-12))
     return np.asarray(vt[0]), ratio
-
-
-def _axis_rotation(axis: np.ndarray, theta: float) -> np.ndarray:
-    """Rotation matrix around a unit axis (Rodrigues)."""
-    k = np.array(
-        [[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]]
-    )
-    return np.asarray(np.eye(3) + np.sin(theta) * k + (1 - np.cos(theta)) * (k @ k))
 
 
 def _fit_unit(
@@ -298,7 +291,9 @@ def _place(
     # where each assigned dummy wants its partner atom
     wanted = np.empty((n, 3))
     for i, dummy in enumerate(assigned):
-        anchor = min(real, key=lambda k: float(np.linalg.norm(coords[k] - coords[dummy])))
+        anchor = min(
+            real, key=lambda k: float(np.linalg.norm(coords[k] - coords[dummy]))
+        )
         direction = coords[dummy] - coords[anchor]
         direction /= np.linalg.norm(direction)
         length = float(
@@ -413,7 +408,9 @@ def substitute_sbu(
         )
         unit._clear_geometry_caches()
         # typing and intra-unit bonds exactly as at build time
-        subgraph = autografs.utils.fragments_to_networkx([unit], cell=cell, slots=[slot])
+        subgraph = autografs.utils.fragments_to_networkx(
+            [unit], cell=cell, slots=[slot]
+        )
         symbols = [site.specie.symbol for site in new.atoms]
         real = [i for i, s in enumerate(symbols) if s != "X"]
         local_of = {atom: k for k, atom in enumerate(real)}
