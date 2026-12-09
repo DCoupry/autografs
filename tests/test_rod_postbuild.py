@@ -295,13 +295,16 @@ class TestRodLateralFunctionalization:
         assert out.graph.graph["rod_build"] is True
 
 
-def _helix_framework(senses, name="etbish_rod_x"):
+def _helix_framework(senses, name="etbish_rod_x", cross_linked=False):
     """A hand-made rod framework: one 3_1 Zn-O helix per entry of
     ``senses`` (+1 right, -1 left), all recorded under ONE sbu name -
     exactly what build_rod writes when it places the reflected template
-    on an opposite-handed run."""
+    on an opposite-handed run. ``cross_linked`` bonds each Zn straight
+    to the same-height Zn of the next rod, as build_rod does when the
+    lateral slots between rods are emptied."""
     height, radius = 2.0, 1.5
-    cell = np.diag([12.0 * len(senses), 12.0, 3 * height])
+    width = 12.0 * len(senses) + (6.0 if cross_linked else 0.0)
+    cell = np.diag([width, 12.0, 3 * height])
     graph = networkx.Graph(cell=cell, rod_build=True)
     node = 0
     for ri, sense in enumerate(senses):
@@ -326,6 +329,10 @@ def _helix_framework(senses, name="etbish_rod_x"):
             zn, o = ids[2 * n], ids[2 * n + 1]
             graph.add_edge(zn, o, bond_order=1.0)
             graph.add_edge(o, ids[2 * ((n + 1) % 3)], bond_order=1.0)
+    if cross_linked:
+        for ri in range(len(senses) - 1):
+            for n in range(3):
+                graph.add_edge(6 * ri + 2 * n, 6 * (ri + 1) + 2 * n, bond_order=1.0)
     return Framework(graph, name=name)
 
 
@@ -436,3 +443,53 @@ class TestRodHandedness:
         )
         assert fp.rods == (("rod_etb", 1), ("rod_etb_2", 1))
         assert fp.blocks == (("cc", 1),)
+
+    def test_rods_bonded_directly_keep_their_hands(self):
+        # round-2 review: with the lateral slots emptied each repeat
+        # bonds to a repeat of ANOTHER rod too (three rod neighbours);
+        # the hands used to collapse to 0 and both enantiomers counted
+        # as the library rod
+        racemic = _helix_framework([1, -1], cross_linked=True)
+        hands = rod_fingerprint.rod_handedness(racemic)
+        assert hands == {0: 1, 1: 1, 2: 1, 3: -1, 4: -1, 5: -1}
+        vocabulary = {"rod_x": _helix_repeat(+1), "rod_x_2": _helix_repeat(-1)}
+        fp = rod_fingerprint.from_framework(racemic, nets=("etb",), rods=vocabulary)
+        assert fp.rods == (("rod_x", 1), ("rod_x_2", 1))
+
+    def test_unresolved_hand_of_a_chiral_rod_raises(self, monkeypatch):
+        # no candidate chain passes: the sense is unknown, not achiral
+        monkeypatch.setattr(rod_fingerprint, "CHAIN_RMSD", -1.0)
+        racemic = _helix_framework([1, -1], cross_linked=True)
+        assert set(rod_fingerprint.rod_handedness(racemic).values()) == {None}
+        with pytest.raises(ValueError, match="refusing to guess"):
+            rod_fingerprint.from_framework(
+                racemic, nets=("etb",), rods={"rod_x": _helix_repeat(+1)}
+            )
+        with pytest.raises(ValueError, match="refusing to guess"):
+            rod_fingerprint.from_framework(racemic, nets=("etb",))
+
+    def test_etb_with_empty_laterals_reports_both_hands(self):
+        # the round-2 review case: build_rod_framework(etb, rod, None)
+        # bonds the rods directly (rod_empty_slots); the measured hands
+        # must equal those of the same build with its linkers present
+        from autografs.rod_build import build_rod_framework
+        from autografs.topology_io import default_library_path, load_topologies
+
+        from .test_rods import _etb_helical_rod
+
+        installed = default_library_path()
+        if not installed.exists():
+            pytest.skip("Requires the installed topology library")
+        etb = load_topologies(installed)["etb"]
+        rod, linker = _etb_helical_rod(etb)
+        bare = build_rod_framework(etb, rod, None, min_distance=None)
+        assert bare.graph.graph["rod_empty_slots"]
+        linked = build_rod_framework(etb, rod, linker, min_distance=None)
+        hands = rod_fingerprint.rod_handedness(bare)
+        assert hands == rod_fingerprint.rod_handedness(linked)
+        assert sorted(hands.values()) == [-1] * 9 + [1] * 9
+        mirror = rod_fingerprint.mirrored_repeat(rod.repeat)
+        fp = rod_fingerprint.from_framework(
+            bare, rods={"rod_etb": rod, "rod_etb_2": mirror}
+        )
+        assert fp.rods == (("rod_etb", 1), ("rod_etb_2", 1))

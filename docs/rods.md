@@ -553,7 +553,15 @@ two-handed build is split into `<name>(+)` / `<name>(-)` (which hand is
 the library rod is not recorded); pass the vocabulary when comparing
 against a deconstruction. Checked on the synthetic `etb` build (three
 rods of each hand) and hand-made two-helix frameworks; supercells keep
-the split.
+the split. When the lateral slots are emptied (`linkers=None`) the rods
+bond to each other directly, so a repeat has more than two rod
+neighbours; its own chain is then the neighbour pair related to it by
+one proper rigid motion (the screw), and the sense is read from that
+motion — on the synthetic `etb` build with empty laterals the per-repeat
+hands equal the linker build's. A repeat whose chain cannot be resolved
+is reported as `None` (unresolved, distinct from achiral 0), and
+`from_framework` raises rather than guess its hand when the rod is chiral
+or no vocabulary says it is not.
 
 The framework fingerprint reads build provenance, so a functionalized
 framework fingerprints the same as the one it was made from (as for

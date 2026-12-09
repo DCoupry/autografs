@@ -22,7 +22,10 @@ atom and each lateral linker's name on its atoms - but the SAME name on
 the reflected template it places on opposite-handed runs, so
 ``from_framework`` measures each repeat's hand (:func:`rod_handedness`)
 and re-expresses mirrored repeats in the vocabulary. The two directions
-meet:
+meet - provided the rod vocabulary follows the harvest's ``rod_<formula>``
+naming, since ``from_deconstruction`` looks rods up by that base name
+(a hand-named vocabulary gives ``unmatched:`` on the deconstruction
+side):
 
 >>> harvest = mofgen.harvest(["rod-mof.cif"])
 >>> experimental = rod_fingerprint.from_deconstruction(
@@ -46,6 +49,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from autografs.alignment import kabsch
 from autografs.deconstruct import Deconstruction, match_fragment
 from autografs.fingerprint import _SUFFIX
 from autografs.rods import RodFragment, RodRepeat, merge_rod, rod_fragment
@@ -249,8 +253,13 @@ def rod_names(framework: Framework) -> set[str]:
 #: sense); a 3_1 or 4_1 helix sits far above it.
 HANDEDNESS_TOLERANCE = 0.05
 
+#: Largest RMSD (Angstrom) at which two neighbouring repeats count as
+#: one screw step of the same rod (build_rod lays repeats down by the
+#: exact screw operation, so a genuine chain sits near zero).
+CHAIN_RMSD = 0.05
 
-def rod_handedness(framework: Framework) -> dict[int, int]:
+
+def rod_handedness(framework: Framework) -> dict[int, int | None]:
     """Measured helix sense of every rod-repeat slot of a rod framework.
 
     ``build_rod`` fills an opposite-handed run with the **reflected**
@@ -265,9 +274,16 @@ def rod_handedness(framework: Framework) -> dict[int, int]:
     same sense, ``sign(screw angle x axial step)``, which is the sign
     ``RodRepeat.screw_angle`` carries (axial step normalized positive).
 
-    Returns ``{slot: +1 | -1 | 0}``: +1 right-handed (positive screw
-    angle), -1 left-handed, 0 achiral (straight rod, 180-degree screw,
-    or a slot whose rod neighbours could not be resolved).
+    When a repeat bonds to more than two rod repeats (lateral slots
+    emptied, so different rods bond directly), its chain is the
+    neighbour pair related to it by one proper rigid motion - the
+    screw - and the sense is read from that motion; see
+    ``_branched_hand``.
+
+    Returns ``{slot: +1 | -1 | 0 | None}``: +1 right-handed (positive
+    screw angle), -1 left-handed, 0 achiral (straight rod or
+    180-degree screw), None unresolved (the rod chain through the
+    repeat could not be identified - never silently counted as a hand).
     """
     names = rod_names(framework)
     graph = framework.graph
@@ -303,10 +319,62 @@ def rod_handedness(framework: Framework) -> dict[int, int]:
         slot, image = state
         return np.asarray(coords[slot] + np.asarray(image, dtype=float) @ cell)
 
-    hands: dict[int, int] = {}
+    def _sense(points: np.ndarray) -> int:
+        """Helix sense of (4, n, 3) consecutive repeat positions."""
+        a, b, c = points[1] - points[0], points[2] - points[1], points[3] - points[2]
+        torsion = np.einsum("ij,ij->i", np.cross(a, b), c)
+        norms = (
+            np.linalg.norm(a, axis=1)
+            * np.linalg.norm(b, axis=1)
+            * np.linalg.norm(c, axis=1)
+        )
+        valid = norms > 1e-12
+        if not valid.any():
+            return 0
+        sense = float(np.mean(torsion[valid] / norms[valid]))
+        return 0 if abs(sense) < HANDEDNESS_TOLERANCE else int(np.sign(sense))
+
+    def _branched_hand(slot: int) -> int | None:
+        """Sense of a repeat bonded to more than two rod repeats.
+
+        Happens when lateral slots are emptied and different rods bond
+        directly. The rod's own chain is the neighbour pair (p, n) with
+        ONE proper rigid motion taking p onto this repeat and this
+        repeat onto n (atoms in template order): the screw. Every such
+        pair is a candidate; the sense is returned only when all
+        candidates agree (a lattice translation between straight rods
+        also qualifies, harmlessly: it carries no sense either), and
+        None - unresolved, never a guess - otherwise.
+        """
+        here = coords[slot]
+        senses: set[int] = set()
+        states = sorted(neighbours[slot])
+        for i, first in enumerate(states):
+            for second in states[i + 1 :]:
+                if not len(coords[first[0]]) == len(coords[second[0]]) == len(here):
+                    continue
+                before, after = _placed(first), _placed(second)
+                # ONE motion taking (before, here) onto (here, after):
+                # fitted on both repeats at once, since a single short
+                # repeat (two atoms) leaves a free spin about itself
+                source = np.concatenate([before, here])
+                target = np.concatenate([here, after])
+                origin, destination = source.mean(0), target.mean(0)
+                rotation = kabsch(source - origin, target - destination)
+                moved = (source - origin) @ rotation.T + destination
+                if np.sqrt(np.mean(np.sum((moved - target) ** 2, axis=1))) > CHAIN_RMSD:
+                    continue
+                beyond = (after - origin) @ rotation.T + destination
+                senses.add(_sense(np.stack([before, here, after, beyond])))
+        return senses.pop() if len(senses) == 1 else None
+
+    hands: dict[int, int | None] = {}
     for slot in members:
-        if len(neighbours[slot]) != 2:
-            hands[slot] = 0  # not a simple chain: no defined sense
+        if len(neighbours[slot]) > 2:
+            hands[slot] = _branched_hand(slot)
+            continue
+        if len(neighbours[slot]) < 2:
+            hands[slot] = None  # no rod chain through this repeat
             continue
         walk = [(slot, (0, 0, 0)), min(neighbours[slot])]
         while len(walk) < 4:
@@ -323,22 +391,10 @@ def rod_handedness(framework: Framework) -> dict[int, int]:
             walk.append(forward[0])  # type: ignore[arg-type]
         sizes = {len(coords[s]) for s, _ in walk}
         if len(walk) < 4 or len(sizes) != 1:
-            hands[slot] = 0
+            # the chain branches further along: resolve it from here
+            hands[slot] = _branched_hand(slot)
             continue
-        points = np.stack([_placed(state) for state in walk])  # (4, n, 3)
-        a, b, c = points[1] - points[0], points[2] - points[1], points[3] - points[2]
-        torsion = np.einsum("ij,ij->i", np.cross(a, b), c)
-        norms = (
-            np.linalg.norm(a, axis=1)
-            * np.linalg.norm(b, axis=1)
-            * np.linalg.norm(c, axis=1)
-        )
-        valid = norms > 1e-12
-        if not valid.any():
-            hands[slot] = 0
-            continue
-        sense = float(np.mean(torsion[valid] / norms[valid]))
-        hands[slot] = 0 if abs(sense) < HANDEDNESS_TOLERANCE else int(np.sign(sense))
+        hands[slot] = _sense(np.stack([_placed(state) for state in walk]))
     return hands
 
 
@@ -370,7 +426,7 @@ def _rod_counts(
     """Rod-repeat counts per rod identity, the two hands told apart."""
     hands = rod_handedness(framework)
     slot_names = framework.slots
-    per_name: dict[str, Counter[int]] = {}
+    per_name: dict[str, Counter[int | None]] = {}
     for slot, hand in hands.items():
         per_name.setdefault(slot_names[slot], Counter())[hand] += 1
     counts: Counter[str] = Counter()
@@ -379,19 +435,34 @@ def _rod_counts(
         if library_rod is not None:
             repeat = _repeat_of(library_rod)
             own = _hand_of(repeat)
+            if own != 0 and (None in by_hand or 0 in by_hand):
+                raise ValueError(
+                    f"Rod {name} is chiral but the helix sense of "
+                    f"{by_hand[None] + by_hand[0]} of its repeats could not be "
+                    "measured: refusing to guess which enantiomer they are."
+                )
             for hand, count in by_hand.items():
-                if hand == 0 or own == 0 or hand == own:
+                if own == 0 or hand == own:
                     counts[name] += count
                     continue
                 # the reflected template: its own identity in the vocabulary
                 base = _SUFFIX.sub("", name)
                 matched = match_rod(rods, mirrored_repeat(repeat), base)  # type: ignore[arg-type]
                 counts[matched if matched is not None else f"unmatched:{base}"] += count
+        elif None in by_hand:
+            raise ValueError(
+                f"The helix sense of {by_hand[None]} repeats of rod {name} "
+                "could not be measured and no rod vocabulary says whether "
+                "it is chiral: refusing to guess whether they are one rod."
+            )
         elif {+1, -1} <= set(by_hand):
             # both hands, no vocabulary to say which is the library rod:
-            # label them by measured sense (achiral slots join the +)
+            # label them by measured sense; measured-achiral repeats
+            # (no sense to label) keep the plain name
             counts[f"{name}(-)"] += by_hand[-1]
-            counts[f"{name}(+)"] += by_hand[+1] + by_hand[0]
+            counts[f"{name}(+)"] += by_hand[+1]
+            if by_hand[0]:
+                counts[name] += by_hand[0]
         else:
             counts[name] += sum(by_hand.values())
     return counts
