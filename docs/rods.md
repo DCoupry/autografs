@@ -431,6 +431,51 @@ An axis-parallel and a diagonal family cannot be mixed in one build: a
 diagonal pin stretches the whole cell along its own direction, which
 cannot also leave a cell row free for the other to pin.
 
+### Several rod species
+
+A net with several rod channels can hold a different rod in each. Pass the
+species instead of a single rod, either as a list (each species takes every
+helical run its screw fits) or as an explicit mapping from a run, or a tuple
+of runs, to the rod that fills it:
+
+```python
+from autografs.net import helical_runs
+
+runs = [r for r in helical_runs(srs) if r.direction == (0, 0, 1)]
+mof = mofgen.build_rod(srs, {runs[0]: zn_rod, runs[1]: cu_rod}, linker,
+                       verify_net=True)
+# or by screw: each species takes the runs its screw order/angle fits
+mof = mofgen.build_rod(noj, [rod_2_1, rod_4_1], linker)
+```
+
+Each species gets its own rotation and axial phase (two different rods share
+no frame convention), and a species spanning both hands of a centrosymmetric
+net (`etb`) is reflected on the opposite-hand runs with its rotation mirrored
+too, so its local frame does not matter. Species are told apart by object
+identity, not name. The rules:
+
+- every run along one direction shares one cell length, so the species on it
+  must pin it alike: `n_repeats x repeat_length` may differ by at most
+  `MULTI_ROD_PIN_TOLERANCE` (0.05 Å; the cell takes the mean), otherwise the
+  build is refused rather than strained;
+- a list is refused when two species fit the same run (which channel holds
+  which is then a choice, not geometry; use the mapping) or a species fits
+  no helical run;
+- a mapping's runs must be disjoint, and each helical run's screw must fit
+  its rod;
+- several species are placed on **helical** runs only, one blueprint period
+  per build. A straight run is supercelled around a single rod.
+
+A one-element list, or a mapping of one rod onto one run, is exactly the
+single-rod call (`run=` that run). The single-rod path itself is unchanged,
+bit for bit. Verification compares against exactly the mapped runs. Tested on
+the fixture's `srs` (two 4_1 helices along c, verify + identify), and with the
+installed library on `etb` (one species per hand, or groups mixing hands),
+`noj` (a 2_1 and a 4_1 species assigned by screw), `bmn` (one species per
+weaving axis) and `etb-e` (mixed 4-c/2-c laterals, with and without
+`relax_embedding`). These are synthetic rods; no real two-metal rod MOF has
+been rebuilt yet.
+
 ### Relaxing the embedding
 
 Like the finite pipeline, a rod build places its finite units at the
@@ -571,7 +616,8 @@ finite frameworks): decoration does not change the assembly.
 
 Rod building covers straight (single-node and multi-node), single-helix,
 cross-linked multi-rod (`etb`) and multi-axis woven (`bmn`) runs, along
-a **cell axis** or a **lattice diagonal**, with one rod species per net.
+a **cell axis** or a **lattice diagonal**, with one rod species per net
+or [several on helical runs](#several-rod-species).
 A channel may close only after several cells along its axis (`twt`).
 Lateral slots take a per-slot mapping of finite SBUs of any
 connectivity, or `None` to leave a 2-connected slot empty.
@@ -584,7 +630,7 @@ What is left out:
 - a *straight* run closing on several cells — none exists in the library
   (every axis-multiple run is helical), and the straight path supercells
   whole blueprint periods, so it is refused rather than mis-built;
-- more than one rod species per net.
+- several rod species on straight runs, or on runs needing a supercell.
 
 Detection is also deliberately conservative about 2D layer nets (an
 in-plane zig-zag is not a 3D rod channel and is skipped).
