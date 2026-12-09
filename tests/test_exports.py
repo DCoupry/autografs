@@ -189,8 +189,8 @@ class TestXrd:
         wavelength = 1.54184  # pymatgen's CuKa
         a = mof5.lattice.a
         for two_theta, families in zip(pattern.x, pattern.hkls, strict=True):
-            h, k, l = families[0]["hkl"]
-            d = a / np.sqrt(h * h + k * k + l * l)
+            h, k, ell = families[0]["hkl"]
+            d = a / np.sqrt(h * h + k * k + ell * ell)
             expected = 2.0 * np.degrees(np.arcsin(wavelength / (2.0 * d)))
             assert two_theta == pytest.approx(expected, abs=1e-3)
 

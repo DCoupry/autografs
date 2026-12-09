@@ -340,9 +340,10 @@ def xrd(
         symprec=symprec,
         debye_waller_factors=debye_waller_factors,
     )
-    return calculator.get_pattern(
+    pattern: DiffractionPattern = calculator.get_pattern(
         framework.structure, scaled=scaled, two_theta_range=two_theta_range
     )
+    return pattern
 
 
 # --------------------------------------------------------------------
