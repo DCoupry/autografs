@@ -5,7 +5,11 @@ Console entry point: ``autografs``. A guided session walks through the
 common workflow - pick a topology, pick an SBU for each slot type,
 build, stack 2D layers into a COF, export - without writing a script.
 Browsing menus expose the topology and SBU libraries with the same
-compatibility sieve the builder uses.
+compatibility sieve the builder uses. Further menus reach rod
+building (harvested rod + linker on a net whose slot run fits the
+rod's screw), batch harvesting of a CIF directory, and - inside the
+build flow - ``suggest_mappings``/``assess`` during SBU selection,
+twisted (moire) stacking, partial charges and porosity descriptors.
 
 Non-interactive building (``--topology``/``--sbu`` flags) is a known
 follow-up, deliberately left out: addressing slot types from a flag is
@@ -43,7 +47,10 @@ if TYPE_CHECKING:
     from autografs.builder import Autografs
     from autografs.fragment import Fragment
     from autografs.framework import Framework
+    from autografs.harvest import HarvestResult
+    from autografs.rods import RodFragment
     from autografs.topology import Topology
+    from autografs.validation import BuildAssessment
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +176,172 @@ def topology_summary_table(topology: Topology) -> Table:
     return table
 
 
+def assessment_table(assessment: BuildAssessment) -> Table:
+    """Rich table of a pre-build ``Autografs.assess`` verdict.
+
+    Shows the confidence class with its reasons, the edge-scale spread
+    (the packing predictor) and the per-slot shape fit, so the user can
+    see *which* slot is the weak one before spending a build on it.
+    """
+    table = Table(title=f"Pre-build assessment on {assessment.net}", show_header=False)
+    table.add_column(style="bold")
+    table.add_column()
+    table.add_row("confidence", assessment.confidence)
+    for reason in assessment.reasons:
+        table.add_row("reason", reason)
+    spread = assessment.scale_spread
+    table.add_row(
+        "edge-scale spread",
+        "n/a (too few paired edges)" if spread is None else f"x{spread:.2f}",
+    )
+    for slot in assessment.slots:
+        table.add_row("slot fit", str(slot))
+    return table
+
+
+def suggestion_table(
+    topology: Topology,
+    mappings: Mapping[Fragment, Fragment],
+    spread: float | None,
+) -> Table:
+    """Rich table of an ``Autografs.suggest_mappings`` proposal."""
+    labels = slot_labels(topology)
+    title = "Suggested building units"
+    if spread is not None:
+        title += f" (edge-scale spread x{spread:.2f})"
+    table = Table(title=title)
+    table.add_column("slot type")
+    table.add_column("SBU")
+    for slot_type in sorted_slot_types(topology):
+        sbu = mappings.get(slot_type)
+        table.add_row(labels[slot_type], "-" if sbu is None else sbu.name)
+    return table
+
+
+def rod_formula(rod: RodFragment) -> str:
+    """Element counts of one chemical repeat, e.g. ``O1Zn1``."""
+    counts = Counter(rod.symbols)
+    return "".join(f"{element}{counts[element]}" for element in sorted(counts))
+
+
+def rod_label(name: str, rod: RodFragment) -> str:
+    """Human-readable description of a harvested rod."""
+    repeat = rod.repeat
+    if repeat.screw_order > 1:
+        screw = f"screw order {repeat.screw_order} ({repeat.screw_angle:+.1f} deg)"
+    else:
+        screw = "no screw"
+    return (
+        f"{name}: {rod_formula(rod)}, {screw}, repeat {repeat.repeat_length:.2f} A, "
+        f"{repeat.n_connections} connection(s) per repeat"
+    )
+
+
+def rod_compatible_topologies(
+    topologies: Mapping[str, Topology], names: list[str], rod: RodFragment
+) -> list[str]:
+    """The subset of ``names`` whose blueprint can host ``rod``.
+
+    Applies ``rod_build.rod_fits_topology`` - the same screw/run test
+    ``build_rod`` selects runs with - to every 3D net in ``names``
+    (layer nets hold no 3D rod channel). It is a necessary condition:
+    closure and contact still gate the build. Each net is materialized,
+    so scanning the whole library is slow.
+    """
+    from autografs.rod_build import rod_fits_topology
+
+    compatible = []
+    for name in names:
+        topology = topologies[name]
+        if topology.is_2d:
+            continue
+        try:
+            fits = rod_fits_topology(
+                topology, rod.repeat.screw_order, rod.repeat.screw_angle
+            )
+        except ValueError as exc:  # degenerate blueprint geometry
+            logger.debug(f"rod compatibility of {name} undecidable: {exc}")
+            continue
+        if fits:
+            compatible.append(name)
+    return compatible
+
+
+def harvest_tables(result: HarvestResult) -> list[Table]:
+    """Rich tables summarizing a batch harvest: units, rods, failures."""
+    tables = []
+    units = result.building_units
+    table = Table(
+        title=f"{len(units)} building units from {result.n_processed} structures"
+    )
+    table.add_column("fragment")
+    table.add_column("kind")
+    table.add_column("connections", justify="right")
+    table.add_column("sources", justify="right")
+    for name in sorted(units):
+        table.add_row(
+            name,
+            result.kinds.get(name, "?"),
+            str(connectivity(units[name])),
+            str(len(result.provenance.get(name, []))),
+        )
+    tables.append(table)
+    if result.rods:
+        rods = Table(title=f"{len(result.rods)} rod building units")
+        rods.add_column("rod")
+        rods.add_column("sources", justify="right")
+        for name in sorted(result.rods):
+            rods.add_row(
+                rod_label(name, result.rods[name]),
+                str(len(result.rod_provenance.get(name, []))),
+            )
+        tables.append(rods)
+    if result.failures:
+        failures = Table(title=f"{len(result.failures)} structures not harvested")
+        failures.add_column("source")
+        failures.add_column("reason")
+        for source in sorted(result.failures):
+            failures.add_row(source, result.failures[source])
+        tables.append(failures)
+    return tables
+
+
+def porosity_descriptors(
+    framework: Framework, probe_radius: float = 0.0, spacing: float = 0.4
+) -> dict[str, float]:
+    """Geometric porosity of a framework (see ``autografs.porosity``)."""
+    return {
+        f"void fraction (probe radius {probe_radius:g} A)": framework.void_fraction(
+            probe_radius=probe_radius, spacing=spacing
+        ),
+        "largest cavity diameter (A)": framework.largest_cavity_diameter(
+            spacing=spacing
+        ),
+        "pore limiting diameter (A)": framework.pore_limiting_diameter(spacing=spacing),
+    }
+
+
+def charge_summary(framework: Framework) -> str | None:
+    """One-line summary of assigned partial charges; None if unset."""
+    charges = framework.charges
+    if charges is None or not len(charges):
+        return None
+    method = framework.graph.graph.get("charge_method", "unknown method")
+    return (
+        f"{method}: {len(charges)} atoms, net {charges.sum():+.3f} e, "
+        f"range {charges.min():+.3f} to {charges.max():+.3f} e"
+    )
+
+
+def twist_summary(framework: Framework) -> str | None:
+    """The realized twist of a moire bilayer; None if not twisted."""
+    angle = framework.graph.graph.get("twist_angle")
+    if angle is None:
+        return None
+    strain = framework.graph.graph.get("twist_strain", 0.0) or 0.0
+    return f"twist angle {angle:.3f} deg, strain {strain:.4f}"
+
+
 # ----------------------------------------------------------------------
 # prompt plumbing
 # ----------------------------------------------------------------------
@@ -198,6 +371,9 @@ def _number_validator(
 _validate_float = _number_validator(float, "Enter a number")
 _validate_positive_float = _number_validator(
     float, "Enter a number", lambda v: v > 0, "Enter a positive number"
+)
+_validate_nonnegative_float = _number_validator(
+    float, "Enter a number", lambda v: v >= 0, "Enter a number >= 0"
 )
 _validate_positive_int = _number_validator(
     int, "Enter an integer", lambda v: v > 0, "Enter a positive integer"
@@ -262,6 +438,9 @@ class Session:
     topofile: str | None = None
     _gen: Autografs | None = field(default=None, repr=False)
     _index: list[TopoInfo] | None = field(default=None, repr=False)
+    #: rod building units harvested in this session, offered by the
+    #: rod-building menu without a round trip through a rods JSON file
+    rods: dict[str, RodFragment] = field(default_factory=dict, repr=False)
 
     @property
     def gen(self) -> Autografs:
@@ -381,18 +560,78 @@ def choose_sbus(
             console.print(f"  - {label}")
         console.print("Add candidates with [bold]--xyz your_sbus.xyz[/bold].")
         return None
-    chosen: dict[Fragment | int, Fragment | str] = {}
-    for slot_type in sorted_slot_types(topology):
-        candidates = options[slot_type]
-        message = f"SBU for {labels[slot_type]}:"
-        if len(candidates) <= MAX_SELECT_CHOICES:
-            pick = questionary.select(message, choices=candidates).ask()
-        else:
-            pick = _pick_name(f"{message} (type to search)", candidates)
-        if pick is None:
+    while True:
+        suggested = _offer_suggestion(session, topology)
+        if isinstance(suggested, _Cancelled):
             return None
-        chosen[slot_type] = pick
-    return chosen
+        chosen: dict[Fragment | int, Fragment | str] = {}
+        if suggested:
+            for slot_type, sbu in suggested.items():
+                chosen[slot_type] = sbu
+        else:
+            for slot_type in sorted_slot_types(topology):
+                candidates = options[slot_type]
+                message = f"SBU for {labels[slot_type]}:"
+                if len(candidates) <= MAX_SELECT_CHOICES:
+                    pick = questionary.select(message, choices=candidates).ask()
+                else:
+                    pick = _pick_name(f"{message} (type to search)", candidates)
+                if pick is None:
+                    return None
+                chosen[slot_type] = pick
+        show_assessment(session, topology, chosen)
+        proceed = questionary.confirm("Build with these SBUs?", default=True).ask()
+        if proceed is None:
+            return None
+        if proceed:
+            return chosen
+
+
+def _offer_suggestion(
+    session: Session, topology: Topology
+) -> dict[Fragment, Fragment] | None | _Cancelled:
+    """Show ``suggest_mappings``' proposal and ask whether to use it.
+
+    Returns the suggested mapping, None to pick by hand (also when no
+    suggestion exists), or CANCELLED.
+    """
+    from autografs import AutografsError
+
+    try:
+        with console.status("Balancing SBU proportions (suggest_mappings)..."):
+            suggested, spread = session.gen.suggest_mappings(topology)
+    except (AutografsError, ValueError) as exc:
+        console.print(f"[yellow]No suggestion available:[/yellow] {exc}")
+        return None
+    if not suggested:
+        return None
+    console.print(suggestion_table(topology, suggested, spread))
+    pick = questionary.select(
+        "How do you want to choose the SBUs?",
+        choices=[
+            questionary.Choice("Use the suggested set", value="suggested"),
+            questionary.Choice("Pick each slot type myself", value="manual"),
+        ],
+    ).ask()
+    if pick is None:
+        return CANCELLED
+    return suggested if pick == "suggested" else None
+
+
+def show_assessment(
+    session: Session,
+    topology: Topology,
+    mappings: Mapping[Fragment | int, Fragment | str],
+) -> None:
+    """Print ``Autografs.assess`` for a chosen mapping; never raises."""
+    from autografs import AutografsError
+
+    try:
+        assessment = session.gen.assess(topology, dict(mappings))
+    except (AutografsError, ValueError) as exc:
+        console.print(f"[yellow]Could not assess this combination:[/yellow] {exc}")
+        return
+    console.print(assessment_table(assessment))
 
 
 def choose_build_options() -> tuple[bool, float | None] | None:
@@ -473,10 +712,20 @@ def maybe_stack(framework: Framework, topology: Topology) -> Framework:
             questionary.Choice("AB - offset by (1/3, 2/3)", value="AB"),
             questionary.Choice("serrated - offset by (1/2, 0)", value="serrated"),
             questionary.Choice("staggered - offset by (1/2, 1/2)", value="staggered"),
+            questionary.Choice(
+                "twisted - commensurate moire bilayer at a chosen angle",
+                value="twisted",
+            ),
         ],
     ).ask()
     if mode is None:
         return framework
+    twist: dict[str, float] = {}
+    if mode == "twisted":
+        options = _twist_options()
+        if options is None:
+            return framework
+        twist = options
     text = questionary.text(
         "Interlayer spacing in Angstrom (typical COFs: 3.3-3.6):",
         default=str(DEFAULT_INTERLAYER),
@@ -485,14 +734,62 @@ def maybe_stack(framework: Framework, topology: Topology) -> Framework:
     if text is None:
         return framework
     try:
-        stacked = framework.stack(mode=mode, interlayer=float(text))
-    except StackingError as exc:
+        with console.status("Stacking..."):
+            if twist:
+                stacked = framework.stack(
+                    mode=mode,
+                    interlayer=float(text),
+                    angle=twist["angle"],
+                    angle_tolerance=twist["angle_tolerance"],
+                    max_strain=twist["max_strain"],
+                )
+            else:
+                stacked = framework.stack(mode=mode, interlayer=float(text))
+    except (StackingError, ValueError) as exc:
         console.print(
             f"[yellow]Stacking failed, keeping the single layer:[/yellow] {exc}"
         )
         return framework
     console.print(f"[green]Stacked[/green] {stacked!r}")
+    summary = twist_summary(stacked)
+    if summary is not None:
+        console.print(f"Commensurate {summary}")
     return stacked
+
+
+def _twist_options() -> dict[str, float] | None:
+    """Angle, snap tolerance and strain for a twisted bilayer; None on cancel.
+
+    The requested angle snaps to the nearest coincidence-site-lattice
+    angle of the layer (see ``autografs.twist``); the realized angle and
+    strain are reported after stacking.
+    """
+    angle = questionary.text(
+        "Twist angle in degrees (snapped to the nearest commensurate one):",
+        default="21.79",
+        validate=_validate_float,
+    ).ask()
+    if angle is None:
+        return None
+    tolerance = questionary.text(
+        "Largest acceptable snap distance in degrees:",
+        default="1.0",
+        validate=_validate_positive_float,
+    ).ask()
+    if tolerance is None:
+        return None
+    strain = questionary.text(
+        "Max strain absorbed by the top layer (0 = exactly commensurate):",
+        default="0",
+        validate=_validate_nonnegative_float,
+    ).ask()
+    if strain is None:
+        return None
+    return {
+        "angle": float(angle),
+        "angle_tolerance": float(tolerance),
+        "max_strain": float(strain),
+    }
 
 
 # ----------------------------------------------------------------------
@@ -663,6 +960,63 @@ def _edit_relax(framework: Framework) -> Framework | None:
         return None
 
 
+def _edit_charges(framework: Framework) -> Framework | None:
+    from autografs.charges import CHARGE_METHODS
+
+    methods = sorted(CHARGE_METHODS)
+    if not methods:
+        console.print("[yellow]No charge scheme is registered.[/yellow]")
+        return None
+    if len(methods) == 1:
+        method: str | None = methods[0]
+    else:
+        method = questionary.select("Charge scheme:", choices=methods).ask()
+    if method is None:
+        return None
+    try:
+        with console.status(f"Assigning {method} charges..."):
+            charged = framework.assign_charges(method=method)
+    except (ValueError, ArithmeticError) as exc:
+        console.print(f"[red]Charge assignment failed:[/red] {exc}")
+        return None
+    console.print(f"Charges: {charge_summary(charged)}")
+    console.print("[dim]CIF export now writes _atom_site_charge (P1).[/dim]")
+    return charged
+
+
+def show_porosity(framework: Framework) -> None:
+    """Prompt for a probe and grid, then print the porosity descriptors."""
+    probe = questionary.text(
+        "Probe radius in Angstrom for the void fraction "
+        "(0 = geometric, 1.2 ~ helium, 1.86 ~ nitrogen):",
+        default="0",
+        validate=_validate_nonnegative_float,
+    ).ask()
+    if probe is None:
+        return
+    spacing = questionary.text(
+        "Grid spacing in Angstrom (smaller = more accurate, slower):",
+        default="0.4",
+        validate=_validate_positive_float,
+    ).ask()
+    if spacing is None:
+        return
+    try:
+        with console.status("Computing porosity descriptors..."):
+            values = porosity_descriptors(
+                framework, probe_radius=float(probe), spacing=float(spacing)
+            )
+    except (ValueError, MemoryError) as exc:
+        console.print(f"[red]Porosity analysis failed:[/red] {exc}")
+        return
+    table = Table(title=f"Porosity of {framework.name}", show_header=False)
+    table.add_column(style="bold")
+    table.add_column(justify="right")
+    for label, value in values.items():
+        table.add_row(label, f"{value:.3f}")
+    console.print(table)
+
+
 def export_step(framework: Framework, default_name: str) -> None:
     """Edit / export loop: post-build editing and exports until Done.
 
@@ -676,6 +1030,7 @@ def export_step(framework: Framework, default_name: str) -> None:
         "Rotate a placed linker": _edit_rotate,
         "Interpenetrate (catenate)": _edit_interpenetrate,
         "Relax with UFF4MOF": _edit_relax,
+        "Assign partial charges": _edit_charges,
     }
     while True:
         action = questionary.select(
@@ -685,11 +1040,15 @@ def export_step(framework: Framework, default_name: str) -> None:
                 "Write GULP input (UFF4MOF optimization)",
                 "Open in the ASE viewer",
                 *edits,
+                "Show porosity descriptors",
                 "Done",
             ],
         ).ask()
         if action is None or action == "Done":
             return
+        if action == "Show porosity descriptors":
+            show_porosity(framework)
+            continue
         if action in edits:
             edited = edits[action](framework)
             if edited is not None:
@@ -910,13 +1269,183 @@ def deconstruct_wizard(session: Session) -> None:
             console.print(f"[green]Wrote[/green] {written}")
 
 
+def harvest_wizard(session: Session) -> None:
+    """Batch-harvest a directory of CIFs into SBU and rod libraries."""
+    directory = questionary.path(
+        "Directory of CIF files to harvest:", only_directories=True
+    ).ask()
+    if not directory:
+        return
+    folder = Path(directory)
+    if not folder.is_dir():
+        console.print(f"[red]No such directory:[/red] {directory}")
+        return
+    n_cifs = len(sorted(folder.glob("*.cif")))
+    if not n_cifs:
+        console.print(f"[yellow]No .cif files in[/yellow] {folder}")
+        return
+    with console.status(f"Harvesting {n_cifs} structures (one deconstruction each)..."):
+        result = session.gen.harvest(folder)
+    for table in harvest_tables(result):
+        console.print(table)
+
+    units = result.building_units
+    if (
+        units
+        and questionary.confirm(
+            f"Add these {len(units)} building units to the session library for "
+            "building?",
+            default=False,
+        ).ask()
+    ):
+        session.gen.sbu.update(units)
+        console.print(f"[green]Added[/green] {len(units)} building units.")
+    if result.rods:
+        session.rods.update(result.rods)
+        console.print(
+            f"{len(result.rods)} rod(s) are now offered by "
+            "[bold]Build a rod framework[/bold]."
+        )
+    stem = re.sub(r"[^\w.-]", "_", folder.resolve().name) or "harvest"
+    if (
+        units
+        and questionary.confirm(
+            "Write the building units to an XYZ file?", default=True
+        ).ask()
+    ):
+        out = questionary.text("Output path:", default=f"{stem}_sbus.xyz").ask()
+        if out:
+            try:
+                console.print(f"[green]Wrote[/green] {result.write_xyz(out)}")
+            except OSError as exc:
+                console.print(f"[red]Could not write {out}:[/red] {exc}")
+    if (
+        result.rods
+        and questionary.confirm(
+            "Write the rods to a JSON file (reload with Build a rod framework)?",
+            default=True,
+        ).ask()
+    ):
+        out = questionary.text("Output path:", default=f"{stem}_rods.json").ask()
+        if out:
+            try:
+                console.print(f"[green]Wrote[/green] {result.write_rods(out)}")
+            except OSError as exc:
+                console.print(f"[red]Could not write {out}:[/red] {exc}")
+
+
+def _choose_rod(session: Session) -> tuple[str, RodFragment] | None:
+    """Pick a rod from this session's harvest or a rods JSON file."""
+    from autografs.rods import load_rods
+
+    source = "file"
+    if session.rods:
+        source = questionary.select(
+            "Which rod library?",
+            choices=[
+                questionary.Choice(
+                    f"Rods harvested this session ({len(session.rods)})",
+                    value="session",
+                ),
+                questionary.Choice("Load a rods JSON file...", value="file"),
+            ],
+        ).ask()
+        if source is None:
+            return None
+    if source == "session":
+        rods = session.rods
+    else:
+        path = questionary.path(
+            "Rods JSON file (written by a harvest, .json or .json.gz):"
+        ).ask()
+        if not path:
+            return None
+        try:
+            rods = load_rods(path)
+        except (OSError, ValueError, KeyError) as exc:
+            console.print(f"[red]Could not load rods from {path}:[/red] {exc}")
+            return None
+        if not rods:
+            console.print(f"[yellow]{path} holds no rods.[/yellow]")
+            return None
+        session.rods.update(rods)
+    names = sorted(rods)
+    pick = questionary.select(
+        "Rod:",
+        choices=[questionary.Choice(rod_label(n, rods[n]), value=n) for n in names],
+    ).ask()
+    if pick is None:
+        return None
+    return pick, rods[pick]
+
+
+def rod_build_wizard(session: Session) -> None:
+    """Rod framework flow: rod -> compatible net -> linker -> build_rod."""
+    from autografs import AutografsError
+
+    picked = _choose_rod(session)
+    if picked is None:
+        return
+    rod_name, rod = picked
+    names = filter_topology_names(session)
+    if names is None:
+        return
+    with console.status(
+        f"Checking {len(names)} nets for a run that can host {rod_name} "
+        "(slow on the full library)..."
+    ):
+        compatible = rod_compatible_topologies(session.gen.topologies, names, rod)
+    if not compatible:
+        console.print(
+            f"[yellow]No 3D net among the {len(names)} filtered has a slot run "
+            f"this rod's screw fits.[/yellow]"
+        )
+        return
+    console.print(f"{len(compatible)} compatible net(s).")
+    if len(compatible) <= MAX_SELECT_CHOICES:
+        topo_name = questionary.select("Topology:", choices=compatible).ask()
+    else:
+        topo_name = _pick_name("Topology name (type to search):", compatible)
+    if topo_name is None:
+        return
+    topology = session.gen.topologies[topo_name]
+    console.print(topology_summary_table(topology))
+    linkers = sorted(
+        name for name, sbu in session.gen.sbu.items() if connectivity(sbu) >= 2
+    )
+    message = "Linker SBU for every slot off the rod's run:"
+    if len(linkers) <= MAX_SELECT_CHOICES:
+        linker = questionary.select(message, choices=linkers).ask()
+    else:
+        linker = _pick_name(f"{message} (type to search)", linkers)
+    if linker is None:
+        return
+    verify = questionary.confirm(
+        "Verify the result realizes the blueprint net?", default=False
+    ).ask()
+    if verify is None:
+        return
+    try:
+        with console.status(f"Building {rod_name} on {topo_name}..."):
+            framework = session.gen.build_rod(
+                topology, rod, linker, verify_net=bool(verify)
+            )
+    except (AutografsError, ValueError) as exc:
+        console.print(f"[red]Rod build failed:[/red] {exc}")
+        return
+    console.print(f"[green]Built[/green] {framework!r}")
+    export_step(framework, default_output_name(topo_name, [rod_name, linker]))
+
+
 def main_menu(session: Session) -> None:
     while True:
         choice = questionary.select(
             "What would you like to do?",
             choices=[
                 "Build a structure",
+                "Build a rod framework (harvested rod + linker)",
                 "Deconstruct a structure (CIF to SBUs + net)",
+                "Harvest a directory of CIFs (SBU + rod libraries)",
                 "Browse topologies",
                 "Browse building units",
                 "Batch build (all compatible combinations)",
@@ -927,6 +1456,10 @@ def main_menu(session: Session) -> None:
             return
         if choice == "Build a structure":
             build_wizard(session)
+        elif choice.startswith("Build a rod"):
+            rod_build_wizard(session)
+        elif choice.startswith("Harvest"):
+            harvest_wizard(session)
         elif choice.startswith("Deconstruct"):
             deconstruct_wizard(session)
         elif choice == "Browse topologies":
