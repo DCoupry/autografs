@@ -51,6 +51,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "rod_topology_from_deconstruction",
+    "rod_topology_from_deconstruction_multi",
     "topology_from_deconstruction",
     "topology_from_tetrahedral",
 ]
@@ -372,14 +373,11 @@ def rod_topology_from_deconstruction(result: Deconstruction, name: str = "self-r
     ------
     TopologyExtractionError
         For structures without exactly one rod and one periodic
-        component (the multi-rod and catenated-rod cases await their
-        own increment), or when a cut cannot be attributed to a point
-        of extension unambiguously.
+        component (several rods of one species in one periodic
+        component: ``rod_topology_from_deconstruction_multi``), or when
+        a cut cannot be attributed to a point of extension
+        unambiguously.
     """
-    from autografs.net import HelicalRun, SlotRun
-    from autografs.rods import _local_positions
-    from autografs.rods import rod_fragment as _rod_fragment
-
     recipe = result.blueprint
     if recipe is None or not recipe.rod_poe:
         raise TopologyExtractionError("No rod recipe on this deconstruction.")
@@ -388,21 +386,111 @@ def rod_topology_from_deconstruction(result: Deconstruction, name: str = "self-r
             "Rod self-templates currently take exactly one rod and one "
             "periodic component."
         )
-    (rod_index, poe_entries), *_ = recipe.rod_poe.items()
-    rod_unit = result.rod_units[0]
+    topology, runs, lateral_mapping, fragment = _rod_self_blueprint(result, name)
+    return topology, runs[0], lateral_mapping, fragment
+
+
+def rod_topology_from_deconstruction_multi(
+    result: Deconstruction, name: str = "self-rod"
+):
+    """A self-blueprint for several rods of one species: one run per rod.
+
+    The multi-rod generalization of ``rod_topology_from_deconstruction``:
+    every rod of the deconstruction gets its own node slots (one per
+    chemical repeat, on that rod's own axis line, in its own unwrapped
+    gauge) and its own run, all in one P1 blueprint with the finite
+    units as lateral slots. Each rod is treated exactly as the
+    single-rod path treats its one rod, so on a single-rod structure
+    the topology, mapping and fragment are identical to it and
+    ``runs == [run]``.
+
+    The rods must be one building-unit species - ``RodFragment.matches``
+    up to a mirror image, since a centrosymmetric crystal carries both
+    hands of a helical rod (etb's six 3_1 helices) and the rod builder
+    places the enantiomer by reflection. Each run records its own rod's
+    *signed* screw angle, which is how the builder decides that.
+
+    The blueprint's rod-form quotient
+    (``net.topology_rod_quotient_edges(topology, runs)``) is the
+    structure's own net in the per-repeat point-of-extension
+    convention, and ``Framework.verify_net(topology, runs=runs)`` is
+    the gate a rebuild answers to. Building one is outside this
+    function: ``build_rod_framework`` takes a single ``run`` and places
+    several rods only on helical runs (see the rod_build module).
+
+    Returns
+    -------
+    tuple
+        ``(topology, runs, lateral_mapping, rod_fragment)``: ``runs``
+        is a list with one ``SlotRun``/``HelicalRun`` per rod, in the
+        order of ``result.rod_units``, and ``rod_fragment`` is the
+        first rod's buildable form (the shared species).
+
+    Raises
+    ------
+    TopologyExtractionError
+        Without a rod recipe, for an interpenetrated structure (several
+        periodic components), when the rods are different species, or
+        for the single-rod path's own refusals.
+    """
+    recipe = result.blueprint
+    if recipe is None or not recipe.rod_poe:
+        raise TopologyExtractionError("No rod recipe on this deconstruction.")
+    if result.n_periodic_components != 1:
+        raise TopologyExtractionError(
+            "Rod self-templates take one periodic component; an "
+            f"interpenetrated structure ({result.n_periodic_components}-fold) "
+            "has no single blueprint they describe."
+        )
+    return _rod_self_blueprint(result, name)
+
+
+def _mirrored_repeat(repeat):
+    """The rod's mirror image in its own frame: (theta, z) -> (-theta, z)."""
+    from dataclasses import replace
+
+    return replace(repeat, angular=-repeat.angular, screw_angle=-repeat.screw_angle)
+
+
+def _rod_self_blueprint(result: Deconstruction, name: str):
+    """Shared core of the rod self-blueprints: one run per rod.
+
+    Lateral slots first (in recipe order), then each rod's node slots
+    in ``result.rod_units`` order. Single-rod output is bit-for-bit
+    what ``rod_topology_from_deconstruction`` always produced.
+    """
+    from autografs.net import HelicalRun, SlotRun
+    from autografs.rods import rod_fragment as _rod_fragment
+
+    recipe = result.blueprint
+    assert recipe is not None and recipe.rod_poe
+    # recipe.rod_poe is keyed by RAW unit index in ascending order, and
+    # deconstruct appends result.rod_units in the same ascending order
+    rod_keys = sorted(recipe.rod_poe)
+    if len(rod_keys) != len(result.rod_units):
+        raise TopologyExtractionError(
+            f"The recipe holds {len(rod_keys)} rod(s) but the deconstruction "
+            f"{len(result.rod_units)}; they cannot be paired."
+        )
+    rod_position = {key: r for r, key in enumerate(rod_keys)}
     lattice = result.structure.lattice
 
     # attribute each rod-end cut to its point of extension: the
     # midpoint sits half a bond from its own anchor and full bond
     # lengths from any other PoE atom, so nearest-position wins; an
-    # ambiguous case is refused, not guessed
-    poe_carts = {
-        atom: lattice.get_cartesian_coords(np.asarray(pos, dtype=float))
-        for atom, pos in poe_entries
-    }
+    # ambiguous case is refused, not guessed. Only the cut's own rod's
+    # points of extension compete.
+    home_poe = [
+        {
+            atom: lattice.get_cartesian_coords(np.asarray(pos, dtype=float))
+            for atom, pos in recipe.rod_poe[key]
+        }
+        for key in rod_keys
+    ]
     unit_is_rod = [center is None for center in recipe.centers]
 
-    def poe_of(mid_frac: tuple) -> int:
+    def poe_of(rod: int, mid_frac: tuple) -> int:
+        poe_carts = home_poe[rod]
         mid = lattice.get_cartesian_coords(np.asarray(mid_frac, dtype=float))
         ranked = sorted(
             poe_carts, key=lambda atom: float(np.linalg.norm(poe_carts[atom] - mid))
@@ -416,12 +504,15 @@ def rod_topology_from_deconstruction(result: Deconstruction, name: str = "self-r
                 )
         return ranked[0]
 
-    poe_cuts: dict[int, list[tuple[int, tuple]]] = {atom: [] for atom, _ in poe_entries}
+    poe_cuts: list[dict[int, list[tuple[int, tuple]]]] = [
+        {atom: [] for atom, _ in recipe.rod_poe[key]} for key in rod_keys
+    ]
     lateral_cuts: dict[int, list[tuple[int, tuple]]] = {}
     for cut_index, (unit_a, unit_b, mid_a, mid_b) in enumerate(recipe.cuts):
         for unit, mid in ((unit_a, mid_a), (unit_b, mid_b)):
             if unit_is_rod[unit]:
-                poe_cuts[poe_of(mid)].append((cut_index, mid))
+                rod = rod_position[unit]
+                poe_cuts[rod][poe_of(rod, mid)].append((cut_index, mid))
             else:
                 lateral_cuts.setdefault(unit, []).append((cut_index, mid))
 
@@ -447,6 +538,71 @@ def rod_topology_from_deconstruction(result: Deconstruction, name: str = "self-r
         slots.append(_slot_fragment(center, carts, tags, f"slot_{k}"))
         lateral_mapping[len(slots) - 1] = building_unit.name
 
+    fragments = [
+        _rod_fragment(result.structure, rod_unit, name="self_rod")
+        for rod_unit in result.rod_units
+    ]
+    reference = fragments[0]
+    for r, other in enumerate(fragments[1:], start=1):
+        # one species up to a mirror: the builder places an
+        # opposite-handed helix by reflecting the template
+        if not (
+            reference.matches(other)
+            or reference.matches(_mirrored_repeat(other.repeat))
+        ):
+            raise TopologyExtractionError(
+                f"Rod {r} ({other.repeat.formula}, screw "
+                f"{other.repeat.screw_angle:.1f} deg x{other.repeat.screw_order}) "
+                f"is not the species of rod 0 ({reference.repeat.formula}, screw "
+                f"{reference.repeat.screw_angle:.1f} deg "
+                f"x{reference.repeat.screw_order}); a rod self-blueprint takes "
+                "one rod species."
+            )
+
+    runs: list[SlotRun | HelicalRun] = []
+    multi = len(rod_keys) > 1
+    for r, (key, rod_unit, fragment) in enumerate(
+        zip(rod_keys, result.rod_units, fragments, strict=True)
+    ):
+        runs.append(
+            _rod_run_slots(
+                result,
+                rod_unit,
+                recipe.rod_poe[key],
+                home_poe[r],
+                poe_cuts[r],
+                fragment,
+                slots,
+                prefix=f"rod{r}_" if multi else "",
+            )
+        )
+
+    topology = Topology(
+        name=name,
+        slots=slots,
+        cell=lattice,
+        equivalence_classes=list(range(len(slots))),
+        spacegroup_number=1,
+        is_2d=False,
+    )
+    return topology, runs, lateral_mapping, reference
+
+
+def _rod_run_slots(
+    result: Deconstruction,
+    rod_unit,
+    poe_entries: list[tuple[int, tuple]],
+    home_poe: dict[int, np.ndarray],
+    poe_cuts: dict[int, list[tuple[int, tuple]]],
+    fragment,
+    slots: list[Fragment],
+    prefix: str = "",
+):
+    """Append one rod's node slots to ``slots`` and return its run."""
+    from autografs.net import HelicalRun, SlotRun
+    from autografs.rods import _local_positions
+
+    lattice = result.structure.lattice
     # one node slot per CHEMICAL repeat, not per PoE atom. The builder's
     # node convention filters slots with two or fewer connection points
     # (a run "node" must out-connect an edge center), and a real rod's
@@ -457,7 +613,6 @@ def rod_topology_from_deconstruction(result: Deconstruction, name: str = "self-r
     # per chemical repeat aggregates each repeat's cuts into one slot,
     # which simultaneously clears the filter and makes the node count
     # equal screw_order, the helical builder's expectation.
-    fragment = _rod_fragment(result.structure, rod_unit, name="self_rod")
     n_bins = max(1, int(fragment.repeat.screw_order))
     axis_hat = np.asarray(rod_unit.axis, dtype=float)
     axis_hat = axis_hat / np.linalg.norm(axis_hat)
@@ -494,8 +649,7 @@ def rod_topology_from_deconstruction(result: Deconstruction, name: str = "self-r
         home = np.asarray(result.structure[atom].coords, dtype=float)
         poe_shift[atom] = np.rint((unwrapped[row] - home) @ inverse_matrix)
     poe_carts = {
-        atom: cart + poe_shift[atom] @ lattice_matrix
-        for atom, cart in poe_carts.items()
+        atom: cart + poe_shift[atom] @ lattice_matrix for atom, cart in home_poe.items()
     }
     # the axis line: perpendicular centroid of the rod's own unwrapped
     # atoms, which is canonical_rod's convention and the only transverse
@@ -553,17 +707,10 @@ def rod_topology_from_deconstruction(result: Deconstruction, name: str = "self-r
             for _index, mid, atom in node_cuts
         ]
         tags = [cut_index + 1 for cut_index, _mid, _atom in node_cuts]
-        slots.append(_slot_fragment(center, carts, tags, f"repeat_{bin_index}"))
+        slots.append(
+            _slot_fragment(center, carts, tags, f"{prefix}repeat_{bin_index}")
+        )
         run_slots.append(len(slots) - 1)
-
-    topology = Topology(
-        name=name,
-        slots=slots,
-        cell=lattice,
-        equivalence_classes=list(range(len(slots))),
-        spacegroup_number=1,
-        is_2d=False,
-    )
 
     direction = (
         int(rod_unit.generator[0]),
@@ -596,4 +743,4 @@ def rod_topology_from_deconstruction(result: Deconstruction, name: str = "self-r
             period=period,
             nodes=tuple(run_slots),
         )
-    return topology, run, lateral_mapping, fragment
+    return run
