@@ -238,7 +238,9 @@ def layer_quotient_maps(
                 continue
             poe_by_layer[k].add(atom)
             n_cuts[k] += 1
-            delta = (frac[partner] + sign * np.asarray(offset, dtype=float)) - frac[atom]
+            delta = (frac[partner] + sign * np.asarray(offset, dtype=float)) - frac[
+                atom
+            ]
             midpoint = 0.5 * (delta @ lattice_matrix)
             arms[k].append(
                 (atom, (float(midpoint[0]), float(midpoint[1]), float(midpoint[2])))
@@ -302,11 +304,11 @@ def layer_quotient_maps(
 
         internal: list[tuple[int, int, tuple[int, int, int]]] = []
         for u, v, data in bonds.subgraph(unit).edges(data=True):
-            offset = _bond_offset(u, v, data["to_jimage"])
-            internal.append((u, v, (int(offset[0]), int(offset[1]), int(offset[2]))))
+            step = _bond_offset(u, v, data["to_jimage"])
+            internal.append((u, v, (int(step[0]), int(step[1]), int(step[2]))))
             if u not in vertex_of or v not in vertex_of:
                 continue  # a dropped (non-PoE) hydrogen
-            extra = offset + positions[u] - positions[v]
+            extra = step + positions[u] - positions[v]
             voltage = images[v] + extra - images[u]
             if vertex_of[u] == vertex_of[v] and not voltage.any():
                 continue  # inside one collapsed component
