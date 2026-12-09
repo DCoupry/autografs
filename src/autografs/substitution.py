@@ -37,9 +37,12 @@ Placement of a substituted unit (``_fit_unit``):
    old unit's (a ring stays in the plane the build put the old ring in);
    that match is sign-free, so both half-turn-related spins are tried.
 4. Of the candidate placements (near-best arm assignments x spins), the
-   one that best overlays the old unit is kept. On a well-closed build
-   self-substitution therefore restores the unit; on a strained build
-   it can move it, the fit targeting covalent lengths.
+   one that best overlays the old unit is kept. Self-substitution is
+   exact for symmetric units (MOF-5's BDC, Zn4O) but not in general:
+   the fit targets covalent lengths along anchor->dummy directions, not
+   the build's compromise, so a bent linker can shift by a few tenths
+   of an Angstrom even on a well-closed build, and further on a
+   strained one (docs/editing.md lists measured values).
 
 The replacement is rigid: no neighbour moves and the cell does not
 change. A replacement whose arm span differs from the old unit's

@@ -91,11 +91,14 @@ old unit's plane, and of the two half-turn-related spins that match it
 (different placements for a bent or asymmetric linker) the one that
 best overlays the old unit is kept. Bonds to the
 neighbours, anchor tags, slot provenance (`sbu` becomes `new.name`),
-contiguous node ids and UFF4MOF typing are preserved; on a well-closed
-build, substituting a unit by itself puts it back where it was (on a
-build whose bonds are already strained it can move the unit and
-worsen them, since the fit targets covalent bond lengths, not the
-build's compromise). **The fit is rigid**: no
+contiguous node ids and UFF4MOF typing are preserved. Substituting a
+unit by itself is **not** an exact identity in general, because the fit
+targets covalent bond lengths along each anchor→dummy direction rather
+than the build's own compromise: it is exact for MOF-5's symmetric BDC
+and Zn4O units, and on well-closed six-net fixture builds it moved bent
+linkers by up to 0.12 Å (benzil, pcu), 0.27 Å (pormake_E95, dia) and
+0.55 Å (pormake_E91, hcb); on a build whose bonds are already strained
+it can move the unit further and worsen them. **The fit is rigid**: no
 neighbour moves and the cell does not change, so a replacement with a
 different arm span leaves strained bonds — the worst deviation is
 logged, `bond_tolerance` turns it into an `AlignmentError`, and

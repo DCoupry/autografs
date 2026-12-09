@@ -76,7 +76,7 @@ def max_nearest_displacement(a, b):
 
 
 class TestSelfSubstitution:
-    """Replacing a unit by itself must restore it on a well-closed build."""
+    """Replacing a unit by itself restores it (exactly for symmetric units)."""
 
     @pytest.mark.parametrize("name", [LINKER, NODE])
     def test_identity(self, mofgen, mof5, name):
@@ -116,6 +116,21 @@ class TestSelfSubstitution:
                 )
                 < 0.3
             ), slot
+
+    def test_empty_selection_keeps_charges(self, mofgen, mof5):
+        from autografs.framework import Framework
+
+        graph = mof5.graph.copy()
+        for _, data in graph.nodes(data=True):
+            data["charge"] = 0.0
+        graph.graph["charge_method"] = "test"
+        charged = Framework(graph)
+        out = charged.substitute(LINKER, mofgen.sbu[LINKER], slots=[])
+        assert out.graph.graph["charge_method"] == "test"
+        out = charged.substitute(LINKER, mofgen.sbu[LINKER], fraction=0.0)
+        assert all("charge" in d for _, d in out.graph.nodes(data=True))
+        out = charged.exchange_metal("Zn", "Cu", fraction=0.0)
+        assert out.graph.graph["charge_method"] == "test"
 
     def test_input_untouched(self, mofgen, mof5):
         before = (len(mof5), mof5.graph.number_of_edges(), dict(mof5.slots))
