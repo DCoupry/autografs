@@ -584,7 +584,7 @@ def _node_atoms(structure: Structure, bonds: networkx.MultiGraph) -> set[int]:
         raise DeconstructionError(
             "No metal atoms found: metal-oxo deconstruction needs at "
             "least one metal. Metal-free frameworks (COFs) take the "
-            "branch-point path (_organic_units), which deconstruct() "
+            "branch-point path, which deconstruct() "
             "selects automatically when no metal is present."
         )
     # inorganic coordination sphere

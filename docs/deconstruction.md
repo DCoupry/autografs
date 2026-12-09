@@ -151,10 +151,15 @@ of a linker); a part with no bond to any fully occupied site is
 partially occupied solvent and dropped; parts that clash are resolved
 to the highest-occupancy alternative (the common two-orientation ring
 flip); a lone attached part is kept above half occupancy and dropped
-below. Whatever it cannot settle without guessing — alternatives tied
-in occupancy that clash, a mixed site with no majority, a part that
-clashes with itself (e.g. 0.5/0.5 orientations bonded into one group),
-a lone half-occupied part — raises `DeconstructionError`.
+below (a part whose only rivals lost to a higher-occupancy one is
+treated as lone, never promoted). Whatever it cannot settle without
+guessing — alternatives tied in occupancy that clash, a mixed site with
+no majority, a part that clashes with itself (e.g. 0.5/0.5 orientations
+bonded into one group), a lone half-occupied part, a minority part that
+bridges two or more ordered sites with no kept part bridging the same
+sites (alternatives too far apart to clash, such as three ring
+orientations 60° apart), a partial site clashing with its own periodic
+image — raises `DeconstructionError`.
 `result.disorder` (a `DisorderResolution`, None for ordered input)
 records every dropped site with its reason (`clash`, `alternative`,
 `solvent`, `minority`) and every substitution. The thresholds

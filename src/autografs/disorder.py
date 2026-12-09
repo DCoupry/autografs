@@ -374,9 +374,9 @@ def resolve_disorder(structure: Structure) -> tuple[Structure, DisorderResolutio
     for i, j in bonds:
         if full[i] != full[j]:
             site, ordered_site = (j, i) if full[i] else (i, j)
-            k = local.get(site)
-            if k is not None and k in part_of:
-                anchors[part_of[k]].add(ordered_site)
+            slot = local.get(site)
+            if slot is not None and slot in part_of:
+                anchors[part_of[slot]].add(ordered_site)
 
     # 5. alternatives: greedy by occupancy, refusing clashing ties. A part
     # whose every conflict already lost is no longer an alternative to
