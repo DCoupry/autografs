@@ -84,6 +84,15 @@ without building anything. Only these groups are detected: anything else
 or a hand-written XYZ. Tested: an imported terephthalate builds MOF-5 on the
 fixture `pcu` (net verified, `validate()` clean, a ≈ 12.9 Å).
 
+Caveats: the pyridyl rule matches *any* six-ring N between two carbons, so
+triazine, pyrimidine and pyrazine ring N are detected too — a TATB-like
+triazine tricarboxylate imports 6-connected unless you pass
+`binding_groups=("carboxylate",)`. An explicit anchor may not be a hydrogen
+(anchor its heavy-atom neighbour, or make the H itself the dummy with
+`dummies=`), nor an atom a detector already uses or removes; overlapping sites
+raise `ValueError`. Two carboxylates on one backbone carbon (malonate-like)
+give two dummies on the same anchor, by design.
+
 ## Custom topologies
 
 The topology library is a **versioned JSON format** (diffable, safe to share —

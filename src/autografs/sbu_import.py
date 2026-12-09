@@ -34,9 +34,8 @@ Conventions (those of the shipped libraries and of ``deconstruct``):
 Every automatically placed dummy sits one Cordero covalent radius of
 its anchor out along the connection direction: the midpoint of a
 homonuclear bond, i.e. the cut-bond midpoint ``deconstruct`` uses, and
-what the shipped libraries hold (PORMAKE's C-anchored dummies have a
-median anchor distance of 0.75 A; ``Benzene_linear`` 0.70,
-``Bipyridine_linear`` 0.68). Only the dummy *directions* enter
+close to what the shipped ``defaults.xyz`` holds (``Benzene_linear``
+0.70 A, ``Bipyridine_linear`` 0.68 A). Only the dummy *directions* enter
 compatibility and alignment; the cell is sized from the anchors'
 covalent radii, so the exact distance is a convention, not a parameter.
 
