@@ -452,6 +452,17 @@ def _mirrored_repeat(repeat):
     return replace(repeat, angular=-repeat.angular, screw_angle=-repeat.screw_angle)
 
 
+def _one_rod_species(reference, other) -> bool:
+    """Same rod building unit up to a mirror image.
+
+    ``RodRepeat.matches`` deliberately keeps enantiomeric helices apart
+    (no proper isometry relates them). A self-blueprint does not need
+    that distinction: the rod builder places an opposite-handed helix
+    by reflecting the template, so both hands are one species here.
+    """
+    return bool(reference.matches(other) or reference.matches(_mirrored_repeat(other)))
+
+
 def _rod_self_blueprint(result: Deconstruction, name: str):
     """Shared core of the rod self-blueprints: one run per rod.
 
@@ -544,12 +555,7 @@ def _rod_self_blueprint(result: Deconstruction, name: str):
     ]
     reference = fragments[0]
     for r, other in enumerate(fragments[1:], start=1):
-        # one species up to a mirror: the builder places an
-        # opposite-handed helix by reflecting the template
-        if not (
-            reference.matches(other)
-            or reference.matches(_mirrored_repeat(other.repeat))
-        ):
+        if not _one_rod_species(reference.repeat, other.repeat):
             raise TopologyExtractionError(
                 f"Rod {r} ({other.repeat.formula}, screw "
                 f"{other.repeat.screw_angle:.1f} deg x{other.repeat.screw_order}) "
