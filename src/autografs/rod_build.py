@@ -2169,16 +2169,18 @@ def _validate_linkers(
 
 #: What ``build_rod_framework`` accepts as ``rod``: one rod, a list of rod
 #: species (runs assigned by screw), or an explicit mapping from a run -
-#: or a tuple of runs, a *run group* - to the rod filling it.
-RodSpec = (
-    RodFragment
-    | list[RodFragment]
-    | tuple[RodFragment, ...]
-    | dict[
-        SlotRun | HelicalRun | tuple[SlotRun | HelicalRun, ...],
-        RodFragment,
-    ]
-)
+#: or a tuple of runs, a *run group* - to the rod filling it. (Typing
+#: only: autografs.rods is imported lazily here.)
+if TYPE_CHECKING:
+    RodSpec = (
+        RodFragment
+        | list[RodFragment]
+        | tuple[RodFragment, ...]
+        | dict[
+            SlotRun | HelicalRun | tuple[SlotRun | HelicalRun, ...],
+            RodFragment,
+        ]
+    )
 
 
 def _rod_fits_run(a_run: SlotRun | HelicalRun, rod: RodFragment) -> bool:
@@ -2217,7 +2219,7 @@ def _resolve_rod_species(
 
     Runs are checked disjoint: no blueprint slot may belong to two runs.
     """
-    from autografs.rods import STRAIGHT_SCREW_TOL
+    from autografs.rods import STRAIGHT_SCREW_TOL, RodFragment
 
     rods: list[RodFragment] = []
     index_of: dict[int, int] = {}
