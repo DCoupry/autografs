@@ -1382,7 +1382,9 @@ class Framework:
         neighbours with the builder's typing rule (coordination, then
         bond angle). Geometry is unchanged - relax afterwards to adapt
         the metal-ligand distances. Atom ``sbu`` provenance keeps the
-        library name the unit was built from.
+        library name the unit was built from. Sites are selected by
+        element symbol across the whole framework, atoms added by
+        ``functionalize`` or defect capping included.
 
         Parameters
         ----------

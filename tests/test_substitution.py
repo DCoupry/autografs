@@ -76,7 +76,7 @@ def max_nearest_displacement(a, b):
 
 
 class TestSelfSubstitution:
-    """Replacing a unit by itself must reproduce the build exactly."""
+    """Replacing a unit by itself must restore it on a well-closed build."""
 
     @pytest.mark.parametrize("name", [LINKER, NODE])
     def test_identity(self, mofgen, mof5, name):
@@ -94,6 +94,28 @@ class TestSelfSubstitution:
             < 1e-6
         )
         assert out.min_contact() == pytest.approx(mof5.min_contact())
+
+    def test_identity_bent_linker(self, mofgen):
+        """A ditopic linker without an axial C2 (benzil): its spin about
+        the connection axis must not be folded modulo a half turn."""
+        topology = mofgen.topologies["pcu"]
+        mappings = {}
+        for key in topology.mappings:
+            conn = len(key.atoms.indices_from_symbol("X"))
+            mappings[key] = {6: NODE, 2: "Benzil_linear"}[conn]
+        built = mofgen.build(
+            topology, mappings=mappings, refine_cell=True, max_rmsd=0.5
+        )
+        for slot in [s for s, n in built.slots.items() if n == "Benzil_linear"]:
+            out = built.substitute(
+                "Benzil_linear", mofgen.sbu["Benzil_linear"], slots=[slot]
+            )
+            assert (
+                max_nearest_displacement(
+                    slot_coords(built, slot), slot_coords(out, slot)
+                )
+                < 0.3
+            ), slot
 
     def test_input_untouched(self, mofgen, mof5):
         before = (len(mof5), mof5.graph.number_of_edges(), dict(mof5.slots))

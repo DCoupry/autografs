@@ -34,7 +34,12 @@ Placement of a substituted unit (``_fit_unit``):
    atoms. When the partners are collinear (a ditopic linker) the spin
    about the connection axis is undetermined by the connections; it is
    set so the replacement's widest transverse direction matches the
-   old unit's (a ring stays in the plane the build put the old ring in).
+   old unit's (a ring stays in the plane the build put the old ring in);
+   that match is sign-free, so both half-turn-related spins are tried.
+4. Of the candidate placements (near-best arm assignments x spins), the
+   one that best overlays the old unit is kept. On a well-closed build
+   self-substitution therefore restores the unit; on a strained build
+   it can move it, the fit targeting covalent lengths.
 
 The replacement is rigid: no neighbour moves and the cell does not
 change. A replacement whose arm span differs from the old unit's
@@ -184,6 +189,7 @@ def _fit_unit(
     old_coords: np.ndarray,
     max_rmsd: float,
     slot: int,
+    anchor_of: dict,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Place the replacement onto the old unit's connections.
 
@@ -227,19 +233,28 @@ def _fit_unit(
         )
     # a symmetric connection set admits several equally good arm
     # assignments, placing the replacement in different orientations
-    # (MOF-5's Zn4O core fits an octahedral arm set two ways): keep the
-    # one that best overlays the unit being replaced
+    # (MOF-5's Zn4O core fits an octahedral arm set two ways), and a
+    # ditopic unit's spin is only fixed modulo a half turn: keep the
+    # candidate that best overlays the unit being replaced
     best: tuple[float, np.ndarray, np.ndarray] | None = None
     for perm in _equivalent_assignments(targets, arms, rmsd):
         assigned = np.asarray([dummies[int(j)] for j in perm])
-        placed = _place(
-            coords, symbols, real, assigned, partners, partner_symbols, old_coords
-        )
-        overlay = _overlay_score(placed[real], old_coords)
-        if best is None or overlay < best[0] - 1e-9:
-            best = (overlay, placed, assigned)
+        for placed in _place(
+            coords, symbols, anchor_of, assigned, partners, partner_symbols, old_coords
+        ):
+            overlay = _overlay_score(placed[real], old_coords)
+            if best is None or overlay < best[0] - 1e-9:
+                best = (overlay, placed, assigned)
     assert best is not None  # the match_directions assignment is a candidate
     return best[1], best[2]
+
+
+def _anchor_of(coords: np.ndarray, real: list[int], dummies: list[int]) -> dict:
+    """Nearest real atom of each dummy: the atom its bond is made from."""
+    return {
+        dummy: min(real, key=lambda k: float(np.linalg.norm(coords[k] - coords[dummy])))
+        for dummy in dummies
+    }
 
 
 def _equivalent_assignments(
@@ -280,20 +295,27 @@ def _overlay_score(new: np.ndarray, old: np.ndarray) -> float:
 def _place(
     coords: np.ndarray,
     symbols: list[str],
-    real: list[int],
+    anchor_of: dict,
     assigned: np.ndarray,
     partners: np.ndarray,
     partner_symbols: list[str],
     old_coords: np.ndarray,
-) -> np.ndarray:
-    """Rigidly fit the replacement for one arm assignment."""
+) -> list[np.ndarray]:
+    """Rigidly fit the replacement for one arm assignment.
+
+    Returns the candidate placements: one for non-collinear partners;
+    two for collinear ones (a ditopic unit), related by a half turn
+    about the connection axis. The connections cannot tell those apart
+    and the transverse-direction match is sign-free, yet for a unit
+    without an axial C2 (a bent or asymmetric linker) they are
+    different placements - the caller ranks them by overlay.
+    """
     n = len(assigned)
+    real = [i for i, s in enumerate(symbols) if s != "X"]
     # where each assigned dummy wants its partner atom
     wanted = np.empty((n, 3))
     for i, dummy in enumerate(assigned):
-        anchor = min(
-            real, key=lambda k: float(np.linalg.norm(coords[k] - coords[dummy]))
-        )
+        anchor = anchor_of[int(dummy)]
         direction = coords[dummy] - coords[anchor]
         direction /= np.linalg.norm(direction)
         length = float(
@@ -306,34 +328,36 @@ def _place(
     partner_center = partners.mean(axis=0)
     centered = partners - partner_center
     singular = np.linalg.svd(centered, compute_uv=False)
-    if len(singular) < 2 or singular[1] < _COLLINEAR_TOLERANCE:
-        # connection axis fixed by the two extreme points; spin about it
-        # taken from the old unit's widest transverse direction
-        source_axis = wanted[-1] - wanted[0]
-        target_axis = partners[-1] - partners[0]
-        source_axis /= np.linalg.norm(source_axis)
-        target_axis /= np.linalg.norm(target_axis)
-        rotation = _rotation_between(source_axis, target_axis)
-        moved = (coords[real] - wanted_center) @ rotation.T
-        new_dir = _transverse_direction(moved, target_axis)
-        old_dir = _transverse_direction(old_coords, target_axis)
-        if (
-            new_dir is not None
-            and old_dir is not None
-            and new_dir[1] > _ISOTROPIC_SPREAD_RATIO
-            and old_dir[1] > _ISOTROPIC_SPREAD_RATIO
-        ):
-            u, v = new_dir[0], old_dir[0]
-            # directions are sign-free: align modulo a half turn
-            angle = float(np.arctan2(np.cross(u, v) @ target_axis, u @ v))
-            if angle > np.pi / 2:
-                angle -= np.pi
-            elif angle < -np.pi / 2:
-                angle += np.pi
-            rotation = _axis_rotation(target_axis, angle) @ rotation
-    else:
+    if len(singular) >= 2 and singular[1] >= _COLLINEAR_TOLERANCE:
         rotation = kabsch(wanted - wanted_center, centered)
-    return np.asarray((coords - wanted_center) @ rotation.T + partner_center)
+        return [np.asarray((coords - wanted_center) @ rotation.T + partner_center)]
+    # connection axis fixed by the two extreme points; spin about it
+    # taken from the old unit's widest transverse direction
+    source_axis = wanted[-1] - wanted[0]
+    target_axis = partners[-1] - partners[0]
+    source_axis /= np.linalg.norm(source_axis)
+    target_axis /= np.linalg.norm(target_axis)
+    rotation = _rotation_between(source_axis, target_axis)
+    moved = (coords[real] - wanted_center) @ rotation.T
+    new_dir = _transverse_direction(moved, target_axis)
+    old_dir = _transverse_direction(old_coords, target_axis)
+    angle = 0.0
+    if (
+        new_dir is not None
+        and old_dir is not None
+        and new_dir[1] > _ISOTROPIC_SPREAD_RATIO
+        and old_dir[1] > _ISOTROPIC_SPREAD_RATIO
+    ):
+        u, v = new_dir[0], old_dir[0]
+        # directions are sign-free: this aligns them modulo a half turn
+        angle = float(np.arctan2(np.cross(u, v) @ target_axis, u @ v))
+    return [
+        np.asarray(
+            (coords - wanted_center) @ (_axis_rotation(target_axis, spin) @ rotation).T
+            + partner_center
+        )
+        for spin in (angle, angle + np.pi)
+    ]
 
 
 def substitute_sbu(
@@ -381,8 +405,19 @@ def substitute_sbu(
         chosen = _sample(candidates, fraction, seed, "Substitution")
 
     graph = _copy_graph(framework.graph)
+    if not chosen:
+        return Framework(graph, name=framework.name)
     cell = framework.cell
     _strip_charges(graph, "substitute")
+    # each dummy's bond is made from its nearest real atom; a rigid
+    # placement keeps that, so it is read once off the Fragment
+    symbols = [site.specie.symbol for site in new.atoms]
+    real = [i for i, s in enumerate(symbols) if s != "X"]
+    dummies = [i for i, s in enumerate(symbols) if s == "X"]
+    anchor_of = _anchor_of(
+        np.asarray(new.atoms.cart_coords, dtype=float), real, dummies
+    )
+    local_of = {atom: k for k, atom in enumerate(real)}
     inv_cell = np.linalg.inv(cell)
     worst = 0.0
     # slots are replaced one after another on the live graph, so a
@@ -393,7 +428,7 @@ def substitute_sbu(
         connections = _connections(graph, nodes, cell, slot)
         old_coords = np.array([graph.nodes[n]["coord"] for n in sorted(nodes)])
         coords, assigned = _fit_unit(
-            new, connections, graph, old_coords, max_rmsd, slot
+            new, connections, graph, old_coords, max_rmsd, slot, anchor_of
         )
         unit = new.copy()
         unit.atoms = Molecule(
@@ -411,9 +446,6 @@ def substitute_sbu(
         subgraph = autografs.utils.fragments_to_networkx(
             [unit], cell=cell, slots=[slot]
         )
-        symbols = [site.specie.symbol for site in new.atoms]
-        real = [i for i, s in enumerate(symbols) if s != "X"]
-        local_of = {atom: k for k, atom in enumerate(real)}
         base = max(graph) + 1
         for local, data in subgraph.nodes(data=True):
             data = dict(data)
@@ -426,10 +458,7 @@ def substitute_sbu(
         for (old_anchor, partner, partner_coord), dummy in zip(
             connections, assigned, strict=True
         ):
-            anchor_atom = min(
-                real, key=lambda k: float(np.linalg.norm(coords[k] - coords[dummy]))
-            )
-            node = base + local_of[anchor_atom]
+            node = base + local_of[anchor_of[int(dummy)]]
             graph.nodes[node]["tag"] = graph.nodes[old_anchor]["tag"]
             graph.add_edge(node, partner, bond_order=1.0)
             target = float(
@@ -452,18 +481,17 @@ def substitute_sbu(
                 - np.asarray(graph.nodes[partner]["coord"], dtype=float)
                 - shift @ cell
             )
-            if not np.allclose(check, realized, atol=1e-6):  # pragma: no cover
+            if not np.allclose(check, realized, atol=1e-6):
                 raise AlignmentError(
                     f"Substituted bond at slot {slot} is longer than half the "
                     "cell; its periodic image is ambiguous."
                 )
             worst = max(worst, abs(float(np.linalg.norm(realized)) - target))
         graph.remove_nodes_from(nodes)
-    if chosen:
-        logger.info(
-            f"Substituted {len(chosen)} {old!r} -> {new.name!r}; worst "
-            f"inter-unit bond deviation {worst:.3f} A."
-        )
+    logger.info(
+        f"Substituted {len(chosen)} {old!r} -> {new.name!r}; worst "
+        f"inter-unit bond deviation {worst:.3f} A."
+    )
     if bond_tolerance is not None and worst > bond_tolerance:
         raise AlignmentError(
             f"Substitution leaves an inter-unit bond {worst:.3f} A off its "
@@ -540,6 +568,8 @@ def exchange_metal(
     else:
         chosen = _sample(sites, fraction, seed, "Metal exchange")
     graph = _copy_graph(framework.graph)
+    if not chosen:
+        return Framework(graph, name=framework.name)
     _strip_charges(graph, "exchange_metal")
     inv_cell = np.linalg.inv(framework.cell)
     for node in chosen:
