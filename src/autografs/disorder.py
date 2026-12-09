@@ -12,22 +12,30 @@ What it does, in order:
    majority species; equal majorities are refused.
 2. **Clashes with ordered atoms**: a partial site too close to a fully
    occupied one is dropped - the ordered atom is always present.
-3. **Parts**: the remaining partial sites are grouped into parts -
+3. **Solvent**: a cluster of partial sites with no bond to any fully
+   occupied site is a free molecule and is dropped.
+4. **Parts**: the remaining partial sites are grouped into parts -
    connected by bond-length contacts between sites of *equal*
    occupancy, the signature of one refined disorder component (one
    orientation of a linker). A part that clashes with itself (two of
    its own sites too close to coexist) is refused.
-4. **Solvent**: a cluster of partial sites with no bond to any fully
-   occupied site is a free molecule and is dropped.
 5. **Alternatives**: parts that clash with each other are resolved
    greedily by occupancy - the highest-occupancy parts are kept, the
    parts they clash with dropped, repeated. When parts tied in
    occupancy clash with each other there is no geometric way to pick
-   one consistently, and the resolver refuses.
+   one consistently, and the resolver refuses. A part whose every
+   conflict was dropped is not promoted: it falls through to rule 6.
 6. **Lone partial parts** attached to the framework but with no
    alternative are kept above half occupancy, dropped below it, and
    refused at exactly one half (present or absent equally often - and
-   often the sign of an alternative the geometry could not see).
+   often the sign of an alternative the geometry could not see). A
+   minority part that *bridges* two or more ordered sites is dropped
+   only if a kept part bridges the same sites (it was replaced, as in a
+   ring flip); otherwise it is framework whose alternatives sit too far
+   apart to clash (three ring orientations 60 degrees apart read as
+   bonded), and the resolver refuses.
+
+A partial site too close to its own periodic image is refused too.
 
 "Too close" is a distance below ``CLASH_FACTOR`` times the Cordero
 covalent radius sum (``H_H_CLASH`` for two hydrogens, which never bond
@@ -272,16 +280,30 @@ def resolve_disorder(structure: Structure) -> tuple[Structure, DisorderResolutio
         for b in elements
     )
     centers, points, _, distances = structure.get_neighbor_list(cutoff)
-    clashes: list[tuple[int, int]] = []
-    bonds: list[tuple[int, int]] = []
+    # one entry per periodic image: dedupe pairs, and a pair that clashes
+    # through any image clashes (it is not also a bond)
+    clash_set: set[tuple[int, int]] = set()
+    bond_set: set[tuple[int, int]] = set()
     for i, j, d in zip(centers, points, distances, strict=True):
         i, j = int(i), int(j)
-        if i >= j or (full[i] and full[j]):
+        if full[i] and full[j]:
             continue
+        if i == j:
+            if d < _clash_distance(symbols[i], symbols[i]):
+                raise DeconstructionError(
+                    f"Partially occupied site {i} ({symbols[i]}) is too close "
+                    "to its own periodic image to coexist with it; the "
+                    "disorder resolver will not guess which copies are "
+                    "present. Resolve the disorder first."
+                )
+            continue
+        pair = (min(i, j), max(i, j))
         if d < _clash_distance(symbols[i], symbols[j]):
-            clashes.append((i, j))
+            clash_set.add(pair)
         elif d <= _bond_distance(symbols[i], symbols[j]):
-            bonds.append((i, j))
+            bond_set.add(pair)
+    clashes = sorted(clash_set)
+    bonds = sorted(bond_set - clash_set)
 
     # 2. a partial site clashing with an ordered one is never present
     removed: set[int] = set()
@@ -305,7 +327,7 @@ def resolve_disorder(structure: Structure) -> tuple[Structure, DisorderResolutio
         if (i in local) != (j in local) and (full[i] or full[j])
     }
 
-    # 4. free clusters of partial sites (bonds or clashes linking them,
+    # 3. free clusters of partial sites (bonds or clashes linking them,
     # no bond to an ordered site) are partially occupied solvent
     solvent: set[int] = set()
     for cluster in _components(len(live), partial_bonds + partial_clashes):
@@ -314,7 +336,7 @@ def resolve_disorder(structure: Structure) -> tuple[Structure, DisorderResolutio
             for k in cluster:
                 drop(live[k], "solvent")
 
-    # 3. parts: equal-occupancy sites joined by bonds
+    # 4. parts: equal-occupancy sites joined by bonds
     same_component = [
         (a, b)
         for a, b in partial_bonds
@@ -347,9 +369,21 @@ def resolve_disorder(structure: Structure) -> tuple[Structure, DisorderResolutio
         conflicts[pa].add(pb)
         conflicts[pb].add(pa)
 
-    # 5. alternatives: greedy by occupancy, refusing clashing ties
+    # ordered sites each part bonds to (where it attaches to the framework)
+    anchors: list[set[int]] = [set() for _ in parts]
+    for i, j in bonds:
+        if full[i] != full[j]:
+            site, ordered_site = (j, i) if full[i] else (i, j)
+            k = local.get(site)
+            if k is not None and k in part_of:
+                anchors[part_of[k]].add(ordered_site)
+
+    # 5. alternatives: greedy by occupancy, refusing clashing ties. A part
+    # whose every conflict already lost is no longer an alternative to
+    # anything: it falls through to the lone-part rule (6), never promoted
     kept_parts: set[int] = set()
     lost: set[int] = set()
+    lone = {p for p in range(len(parts)) if not conflicts[p]}
     contested = {p for p in range(len(parts)) if conflicts[p]}
     while contested:
         top = max(part_occupancy[p] for p in contested)
@@ -370,19 +404,20 @@ def resolve_disorder(structure: Structure) -> tuple[Structure, DisorderResolutio
         losers = {q for q in contested if conflicts[q] & tied}
         lost |= losers
         contested -= losers
+        freed = {q for q in contested if conflicts[q] <= lost}
+        lone |= freed
+        contested -= freed
     for p in sorted(lost):
         for k in parts[p]:
             drop(live[k], "alternative")
 
     # 6. lone partial parts on the framework: majority rule
-    for p in range(len(parts)):
-        if conflicts[p]:
-            continue
+    minority: list[int] = []
+    for p in sorted(lone):
         if part_occupancy[p] > 0.5 + OCCUPANCY_TOLERANCE:
             kept_parts.add(p)
         elif part_occupancy[p] < 0.5 - OCCUPANCY_TOLERANCE:
-            for k in parts[p]:
-                drop(live[k], "minority")
+            minority.append(p)
         else:
             i = live[parts[p][0]]
             raise DeconstructionError(
@@ -391,6 +426,27 @@ def resolve_disorder(structure: Structure) -> tuple[Structure, DisorderResolutio
                 "and absent are equally likely, and the disorder resolver "
                 "will not guess. Resolve the disorder first."
             )
+
+    # a minority part bridging two or more ordered sites is a piece of the
+    # framework: dropping it is only safe when a kept part bridges the same
+    # sites (it was replaced, as in a ring flip). Otherwise it is an
+    # alternative the clash test could not see - e.g. orientations far
+    # enough apart to read as bonded - and the resolver refuses
+    for p in minority:
+        if len(anchors[p]) >= 2 and not any(
+            anchors[p] <= anchors[q] for q in kept_parts
+        ):
+            i = live[parts[p][0]]
+            raise DeconstructionError(
+                f"A partially occupied group around site {i} ({symbols[i]}, "
+                f"occupancy {part_occupancy[p]:.3g}) bridges ordered sites "
+                f"{sorted(anchors[p])} and nothing kept replaces it: it is "
+                "part of the framework, and its alternatives (if any) do "
+                "not clash, so the disorder resolver cannot pick one. "
+                "Resolve the disorder first."
+            )
+        for k in parts[p]:
+            drop(live[k], "minority")
 
     kept_partial = {live[k] for p in kept_parts for k in parts[p]}
     report.kept_indices = [i for i in range(n) if full[i] or i in kept_partial]

@@ -122,6 +122,81 @@ class TestResolver:
             resolve_disorder(_box(species, cart))
 
 
+def _three_orientation_ring(occupancies):
+    """Phenylene with its four CH carbons over three orientations 60 deg apart.
+
+    The ipso carbons are ordered; adjacent orientations' ortho carbons
+    sit 1.20 A apart - above the C/C clash distance, inside bond range.
+    """
+    species: list = ["C", "C"]
+    cart = [[10.0, 10.0, 10.0 - 1.39], [10.0, 10.0, 10.0 + 1.39]]
+    for occ, angle in zip(occupancies, (0.0, np.pi / 3, 2 * np.pi / 3), strict=True):
+        for z in (-0.695, 0.695):
+            for sign in (1.0, -1.0):
+                species.append({"C": occ})
+                cart.append(
+                    [
+                        10.0 + sign * 1.204 * np.cos(angle),
+                        10.0 + sign * 1.204 * np.sin(angle),
+                        10.0 + z,
+                    ]
+                )
+    return _box(species, cart)
+
+
+class TestReviewFindings:
+    @pytest.mark.parametrize(
+        "occupancies",
+        [(1 / 3, 1 / 3, 1 / 3), (0.4, 0.3, 0.3)],
+        ids=["tied", "0.4-0.3-0.3"],
+    )
+    def test_non_clashing_alternatives_refused_not_dropped(self, occupancies):
+        """Alternatives beyond clash range must not be silently deleted."""
+        with pytest.raises(DeconstructionError, match="bridges"):
+            resolve_disorder(_three_orientation_ring(occupancies))
+
+    def test_minority_flip_dropped_when_majority_bridges_same_sites(self):
+        """A 90 deg ring flip at 0.6/0.4: the 0.4 copy is replaced, so dropped."""
+        species: list = ["C", "C"]
+        cart = [[10.0, 10.0, 10.0 - 1.39], [10.0, 10.0, 10.0 + 1.39]]
+        for occ, angle in ((0.6, 0.0), (0.4, np.pi / 2)):
+            for z in (-0.695, 0.695):
+                for sign in (1.0, -1.0):
+                    species.append({"C": occ})
+                    cart.append(
+                        [
+                            10.0 + sign * 1.204 * np.cos(angle),
+                            10.0 + sign * 1.204 * np.sin(angle),
+                            10.0 + z,
+                        ]
+                    )
+        ordered, report = resolve_disorder(_box(species, cart))
+        assert len(ordered) == 6
+        assert report.dropped_by_reason() == {"minority": 4}
+
+    def test_low_occupancy_part_not_promoted_by_lost_neighbour(self):
+        species = ["C", "C", {"C": 0.7}, {"C": 0.3}, {"C": 0.2}]
+        cart = [
+            ANCHOR,
+            [11.9, 12.6, 10.0],
+            [11.5, 10.0, 10.0],  # A
+            [11.4, 10.6, 10.0],  # B clashes with A and C
+            [11.5, 11.3, 10.0],  # C, no clash with A
+        ]
+        ordered, report = resolve_disorder(_box(species, cart))
+        assert report.kept_indices == [0, 1, 2]
+        reasons = {d.index: d.reason for d in report.dropped}
+        assert reasons == {3: "alternative", 4: "minority"}
+
+    def test_partial_site_clashing_with_own_image_refused(self):
+        lattice = Lattice.orthorhombic(20.0, 20.0, 1.0)
+        structure = Structure(
+            lattice, ["C", {"C": 0.7}], [[0.5, 0.5, 0.0], [0.5, 0.575, 0.0]]
+        )
+        with pytest.raises(DeconstructionError, match="own periodic image"):
+            resolve_disorder(structure)
+
+
 class TestDeconstruct:
     def test_default_still_refuses(self):
         structure = _box(["C", {"C": 0.7}], [ANCHOR, [11.5, 10.0, 10.0]])
