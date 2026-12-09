@@ -47,6 +47,7 @@ from tqdm.auto import tqdm
 import autografs.alignment
 import autografs.data
 import autografs.deconstruct
+import autografs.enumeration
 import autografs.harvest
 import autografs.rod_build
 import autografs.rods
@@ -56,6 +57,7 @@ import autografs.validation
 from autografs.exceptions import (
     AlignmentError,
     MissingLibraryError,
+    NetMismatchError,
     OverlapError,
     RelaxationError,
     ValidationError,
@@ -531,8 +533,14 @@ def _build_one(
     refine_cell: bool,
     max_rmsd: float | None,
     min_distance: float | None,
+    build_options: Mapping[str, Any] | None = None,
 ) -> Framework | None:
-    """Worker-safe build: expected failures become None, not raises."""
+    """Worker-safe build: expected failures become None, not raises.
+
+    ``build_options`` carries the further ``build_framework`` keywords
+    ``build_all`` passes through (strict, relieve, bond_tolerance, ...);
+    None or empty builds exactly as before they existed.
+    """
     try:
         return build_framework(
             topology,
@@ -540,10 +548,12 @@ def _build_one(
             refine_cell=refine_cell,
             max_rmsd=max_rmsd,
             min_distance=min_distance,
+            **(build_options or {}),
         )
-    except (AlignmentError, OverlapError):
+    except (AlignmentError, OverlapError, ValidationError, NetMismatchError):
         # the quality gates rejecting a combination is the expected
-        # outcome of an enumeration sweep; nothing to report
+        # outcome of an enumeration sweep; nothing to report. The last
+        # two are raised only by the opt-in strict / verify_net gates.
         return None
     except (AssertionError, ValueError):
         # unexpected failure types: still skip the combination (a sweep
@@ -554,14 +564,36 @@ def _build_one(
 
 
 def _build_chunk(
-    args: tuple[Topology, list[dict[int, Fragment]], bool, float | None, float | None],
+    args: tuple[
+        Topology,
+        list[dict[int, Fragment]],
+        bool,
+        float | None,
+        float | None,
+        dict[str, Any],
+    ],
 ) -> list[Framework | None]:
     """Build several combinations against one shared topology pickle."""
-    topology, chunk, refine_cell, max_rmsd, min_distance = args
+    topology, chunk, refine_cell, max_rmsd, min_distance, build_options = args
     return [
-        _build_one(topology, mappings, refine_cell, max_rmsd, min_distance)
+        _build_one(
+            topology, mappings, refine_cell, max_rmsd, min_distance, build_options
+        )
         for mappings in chunk
     ]
+
+
+#: build_framework keywords build_all passes through, with build()'s
+#: defaults. Only values differing from these reach a checkpoint key, so
+#: a default run keeps the ledger keys it always had.
+BUILD_ALL_PASSTHROUGH_DEFAULTS: dict[str, Any] = {
+    "verify_net": False,
+    "relax_embedding": False,
+    "bond_tolerance": None,
+    "strict": False,
+    "bond_target_scale": 1.0,
+    "relieve": False,
+}
 
 
 def _batched(iterable: Iterable, size: int):
@@ -653,9 +685,23 @@ class _Checkpoint:
                 self._entries[path.name.split(".", 1)[0]] = path
 
     @staticmethod
-    def key(topology_name: str, choice: tuple[str, ...]) -> str:
-        """Deterministic filename-safe digest of one combination."""
-        payload = json.dumps([topology_name, *choice])
+    def key(
+        topology_name: str,
+        choice: tuple[str, ...],
+        settings: Mapping[str, Any] | None = None,
+    ) -> str:
+        """Deterministic filename-safe digest of one combination.
+
+        ``settings`` are the non-default pass-through build options: a
+        combination built strict (say) is a different outcome from the
+        same combination built without, so they key differently. With
+        none, the payload - and so the key - is exactly what it was
+        before the options existed, and old ledgers still resume.
+        """
+        entries: list[Any] = [topology_name, *choice]
+        if settings:
+            entries.append({"build_options": dict(settings)})
+        payload = json.dumps(entries, sort_keys=True)
         return hashlib.sha256(payload.encode()).hexdigest()
 
     def completed(self, key: str) -> bool:
@@ -761,6 +807,14 @@ class Autografs:
         n_jobs: int = 1,
         deduplicate: bool = False,
         checkpoint_dir: str | Path | None = None,
+        verify_net: bool = False,
+        relax_embedding: bool = False,
+        bond_tolerance: float | None = None,
+        strict: bool = False,
+        bond_target_scale: float = 1.0,
+        relieve: bool = False,
+        rank_by_spread: bool = False,
+        keep_best: int | None = None,
     ) -> list[Framework]:
         """
         Builds all available structures based on the SBU and Topologies libraries
@@ -814,12 +868,60 @@ class Autografs:
             interrupted enumeration resumes where it stopped. The
             ledger records outcomes, not settings - rerun with the
             same gates and seed. None (default) disables checkpointing.
+            Pass-through build options that differ from their defaults
+            (below) ARE part of each entry's key, so a strict rerun
+            never restores a non-strict outcome; default runs keep the
+            keys they always had.
+        verify_net, relax_embedding, bond_tolerance, strict : optional
+            See below.
+        bond_target_scale, relieve : optional
+            Forwarded to every build, serial or in worker processes,
+            with exactly ``build()``'s meaning and defaults; see
+            ``Autografs.build``. Rejections by the ``strict`` and
+            ``verify_net`` gates (``ValidationError``,
+            ``NetMismatchError``) are counted as failures like the other
+            gates.
+        rank_by_spread : bool, optional
+            Order each topology's enumerated combinations by predicted
+            edge-scale spread (``validation.scale_spread``, the steric
+            balance ``suggest_mappings`` optimizes), best-proportioned
+            first, so the returned list and any partial run favour them.
+            The ranking is applied to the combinations that would be
+            enumerated anyway (after ``max_per_topology`` sampling). It
+            is a proxy for packing, not a measured build-quality order.
+            False by default: enumeration order is unchanged.
+        keep_best : int or None, optional
+            Build only the ``keep_best`` lowest-spread combinations per
+            topology (implies ``rank_by_spread``). Applied after
+            ``max_per_topology`` sampling, so to prune the full product
+            leave that cap off. None (default) builds every enumerated
+            combination.
 
         Returns
         -------
         list[Framework]
             the frameworks produced by the building method
         """
+        if keep_best is not None and (
+            isinstance(keep_best, bool)
+            or not isinstance(keep_best, int | np.integer)
+            or keep_best < 1
+        ):
+            raise ValueError(f"keep_best must be a positive integer, got {keep_best}")
+        rank = rank_by_spread or keep_best is not None
+        build_options: dict[str, Any] = {
+            "verify_net": verify_net,
+            "relax_embedding": relax_embedding,
+            "bond_tolerance": bond_tolerance,
+            "strict": strict,
+            "bond_target_scale": bond_target_scale,
+            "relieve": relieve,
+        }
+        changed_options = {
+            name: value
+            for name, value in build_options.items()
+            if value != BUILD_ALL_PASSTHROUGH_DEFAULTS[name]
+        }
         if max_per_topology is not None and max_per_topology < 1:
             if max_per_topology != -1:
                 raise ValueError(
@@ -900,6 +1002,18 @@ class Autografs:
                 # combination name-tuples are cheap to hold; the heavy
                 # deep-copied fragment mappings are produced lazily
                 choices = list(_iter_combinations(options, max_per_topology, rng))
+                if rank:
+                    # after sampling, so the seeded generator is consumed
+                    # exactly as in an unranked run
+                    enumerated = len(choices)
+                    choices = autografs.enumeration.rank_combinations(
+                        topology, slot_types, choices, self.sbu, keep_best=keep_best
+                    )
+                    if len(choices) < enumerated:
+                        logger.debug(
+                            f"\t[x] {topology_name}: kept the {len(choices)} "
+                            f"lowest-spread of {enumerated} combinations."
+                        )
                 attempted += len(choices)
                 # per-topology results are indexed by choice so restored
                 # and freshly built outcomes interleave in stable order
@@ -907,7 +1021,10 @@ class Autografs:
                 keys: list[str] = []
                 pending_idx = list(range(len(choices)))
                 if checkpoint is not None:
-                    keys = [checkpoint.key(topology_name, choice) for choice in choices]
+                    keys = [
+                        checkpoint.key(topology_name, choice, changed_options)
+                        for choice in choices
+                    ]
                     pending_idx = []
                     for i, key in enumerate(keys):
                         if checkpoint.completed(key):
@@ -931,7 +1048,12 @@ class Autografs:
                 if executor is None:
                     for i, mappings in validated_iter:
                         framework = _build_one(
-                            topology, mappings, refine_cell, max_rmsd, min_distance
+                            topology,
+                            mappings,
+                            refine_cell,
+                            max_rmsd,
+                            min_distance,
+                            build_options=build_options,
                         )
                         finish(keys, results, i, framework)
                 else:
@@ -956,6 +1078,7 @@ class Autografs:
                                         refine_cell,
                                         max_rmsd,
                                         min_distance,
+                                        build_options,
                                     ),
                                 ),
                             )
