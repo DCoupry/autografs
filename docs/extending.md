@@ -48,14 +48,18 @@ A ready-made way to obtain custom SBUs is to
 
 The topology library is a **versioned JSON format** (diffable, safe to share —
 unlike pickles, loading it cannot execute code, and it survives pymatgen
-upgrades). The bundled library covers the
-[RCSR](http://rcsr.anu.edu.au/) database; to regenerate it or convert your own
-nets:
+upgrades). No net data ships with the package: the default library is built
+on your machine from the [RCSR](http://rcsr.net) bulk release, after you
+accept the source's terms, and your own nets convert the same way:
 
 ```bash
-autografs-topologies --use_rcsr -o topologies.json.gz
+autografs-topologies --use_rcsr                 # install the default library
 autografs-topologies -i my_nets.cgd -o my_topologies.json.gz
 ```
+
+RCSR states no license for its bulk file, so AuToGraFS does not redistribute
+it; the converted library is for your own use. Cite O'Keeffe, Peskov, Ramsden
+& Yaghi, *Acc. Chem. Res.* 2008, 41, 1782 when you use it.
 
 ```python
 mofgen = Autografs(topofile="my_topologies.json.gz")
@@ -90,8 +94,9 @@ entries under their official uppercase codes (`FAU`, `LTA`, `SOD`, ...).
 Interrupted frameworks (the `-` codes) are skipped with a reason — they are
 not tetrahedral nets.
 
-Nothing IZA-derived ships with AuToGraFS itself: the wheel only bundles the
-55 lookup aliases onto RCSR nets that carry the same topology. Use of the
+Nothing IZA-derived ships with AuToGraFS itself: the wheel only carries the
+55 lookup aliases (code names, no geometry) onto RCSR nets with the same
+topology, which resolve once the RCSR library is installed. Use of the
 downloaded data is governed by the IZA-SC database terms (in particular,
 commercial use and redistribution need the Structure Commission's consent).
 

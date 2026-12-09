@@ -57,7 +57,9 @@ from autografs.topology import Topology
 
 logger = logging.getLogger(__name__)
 
-RCSR_URL = "http://rcsr.anu.edu.au/downloads/RCSRnets-2019-06-01.cgd"
+# kept for callers of download_cgd(); the CLI goes through the gated
+# autografs.fetch.fetch_rcsr_cgd instead
+RCSR_URL = "http://rcsr.net/downloads/RCSRnets-2019-06-01.cgd"
 
 # Nets with vertices above this connectivity are skipped: some RCSR
 # entries have enormous coordination figures that are not usable as
@@ -467,7 +469,13 @@ def main(argv: list[str] | None = None) -> None:
     """Console entry point: autografs-topologies."""
     parser = argparse.ArgumentParser(
         prog="autografs-topologies",
-        description="Generate an AuToGraFS topology library from CGD files.",
+        description=(
+            "Build an AuToGraFS topology library on this machine. The "
+            "package ships no third-party net data: every external source "
+            "(RCSR, IZA, EPINET) is fetched here after its terms are shown "
+            "and accepted. Without -o the result is installed as the "
+            "default library that Autografs() loads."
+        ),
     )
     parser.add_argument(
         "-i",
@@ -480,16 +488,22 @@ def main(argv: list[str] | None = None) -> None:
         "-o",
         "--output",
         type=str,
-        required=True,
+        default=None,
         help=(
             "output path for the topology library. Use .json or "
-            ".json.gz (recommended); legacy .pkl writes a dill pickle."
+            ".json.gz (recommended); legacy .pkl writes a dill pickle. "
+            "Default: install as the library Autografs() loads "
+            "(~/.autografs/topologies.json.gz, or $AUTOGRAFS_TOPOLOGIES)."
         ),
     )
     parser.add_argument(
         "--use_rcsr",
         action="store_true",
-        help="Flag to download and use the RCSR nets in addition to the given inputs.",
+        help=(
+            "fetch the RCSR bulk net release (license gate, local cache) "
+            "and convert it. This is the default source when no other "
+            "is named."
+        ),
     )
     parser.add_argument(
         "--use_iza",
@@ -525,7 +539,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--accept-licenses",
         action="store_true",
-        help="accept external sources' terms non-interactively (batch use).",
+        help=(
+            "accept every requested source's terms non-interactively "
+            "(batch use). The same flag covers RCSR, IZA and EPINET."
+        ),
     )
     parser.add_argument(
         "--cache-dir",
@@ -547,9 +564,16 @@ def main(argv: list[str] | None = None) -> None:
     warnings.filterwarnings("ignore")
 
     topologies: dict[str, Topology] = {}
-    if args.use_rcsr or (args.input is None and not args.use_iza):
-        logger.info(f"Downloading RCSR nets from {RCSR_URL}")
-        cgd = download_cgd()
+    if args.use_rcsr or (
+        args.input is None and not args.use_iza and not args.use_epinet
+    ):
+        from autografs.fetch import fetch_rcsr_cgd
+
+        rcsr_path = fetch_rcsr_cgd(
+            cache_dir=Path(args.cache_dir) if args.cache_dir else None,
+            accept_licenses=args.accept_licenses,
+        )
+        cgd = rcsr_path.read_bytes().decode("utf8")
         topologies.update(read_cgd_data(cgd, max_sites=args.max_connectivity))
     if args.input is not None:
         input_path = Path(args.input)
@@ -588,6 +612,13 @@ def main(argv: list[str] | None = None) -> None:
             "same license."
         )
 
+    if args.output is None:
+        target = topology_io.default_library_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        args.output = str(target)
+        logger.info(
+            f"Installing {len(topologies)} topologies as the default library: {target}"
+        )
     if args.output.endswith((".json", ".json.gz")):
         topology_io.save_topologies(topologies, args.output)
     else:

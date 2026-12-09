@@ -55,6 +55,7 @@ import autografs.utils
 import autografs.validation
 from autografs.exceptions import (
     AlignmentError,
+    MissingLibraryError,
     OverlapError,
     RelaxationError,
     ValidationError,
@@ -1513,17 +1514,26 @@ class Autografs:
         ----------
         topofile : str or None, optional
             Path to a topology library (.json / .json.gz / legacy .pkl).
-            If None, loads from the default package data location,
-            preferring the JSON library when present.
+            If None, loads the library ``autografs-topologies`` installed
+            on this machine (``topology_io.default_library_path()``) and
+            raises ``MissingLibraryError`` when there is none.
         """
         t0 = time.time()
         if topofile is None:
-            data_dir = _data_dir()
-            json_default = data_dir / "topologies.json.gz"
-            if json_default.exists():
-                path = json_default
-            else:
-                path = data_dir / "topologies.pkl"
+            # no net data ships in the wheel: the default library is the
+            # one autografs-topologies built on this machine
+            path = autografs.topology_io.default_library_path()
+            if not path.exists():
+                raise MissingLibraryError(
+                    f"No topology library is installed (looked for {path}). "
+                    "AuToGraFS ships no third-party net data. Build the "
+                    "default library once with\n\n"
+                    "    autografs-topologies --use_rcsr\n\n"
+                    "which shows the source's terms, asks you to accept "
+                    "them, and converts the nets locally (add "
+                    "--accept-licenses in scripts). Or pass topofile= "
+                    "with a library of your own."
+                )
         else:
             path = Path(topofile)
         if path.name.endswith((".json", ".json.gz")):

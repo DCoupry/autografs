@@ -1,11 +1,12 @@
 """
 Polite local fetching of external topology sources.
 
-AuToGraFS does not bundle data whose licenses restrict redistribution
-(the IZA zeolite structure database; the EPINET dataset release). Instead
-``autografs-topologies`` fetches such sources *to the user's machine*
-after showing the source's terms and getting an explicit acceptance —
-interactively, or via ``--accept-licenses`` in scripts.
+AuToGraFS bundles no third-party net data: not RCSR (which states no
+redistribution terms), not the IZA zeolite structure database, not the
+EPINET dataset release. One mechanism serves all three:
+``autografs-topologies`` fetches a source *to the user's machine* after
+showing its terms and getting an explicit acceptance - interactively,
+or via ``--accept-licenses`` in scripts.
 
 This module is the shared machinery: the acceptance gate, a resumable
 on-disk cache (a re-run only downloads what is missing, so an
@@ -95,6 +96,32 @@ IZA_SOURCE = Source(
     ),
 )
 
+
+# the one bulk release the default library is built from. The old
+# rcsr.anu.edu.au host no longer answers; rcsr.net serves the file over
+# plain http only.
+RCSR_CGD_NAME = "RCSRnets-2019-06-01.cgd"
+RCSR_CGD_URL = "http://rcsr.net/downloads/" + RCSR_CGD_NAME
+
+RCSR_SOURCE = Source(
+    key="rcsr",
+    title="RCSR: Reticular Chemistry Structure Resource",
+    homepage="http://rcsr.net",
+    notice=(
+        "The net data about to be downloaded is the Reticular Chemistry\n"
+        "Structure Resource's bulk release of three-periodic nets\n"
+        "(RCSRnets-2019-06-01.cgd), compiled by M. O'Keeffe, M. A. Peskov,\n"
+        "S. J. Ramsden and O. M. Yaghi.\n"
+        "\n"
+        "RCSR states no license for this file. It is fetched from RCSR to\n"
+        "your machine and converted there for your own use; AuToGraFS\n"
+        "ships nothing derived from it, and nothing here grants you a\n"
+        "right to redistribute it or a library converted from it. Nets\n"
+        "keep their RCSR symbols. Published work should cite RCSR:\n"
+        "  M. O'Keeffe, M. A. Peskov, S. J. Ramsden, O. M. Yaghi,\n"
+        "  Acc. Chem. Res. 41, 1782-1789 (2008), doi:10.1021/ar800124u."
+    ),
+)
 
 EPINET_SOURCE = Source(
     key="epinet",
@@ -316,6 +343,36 @@ def fetch_epinet_cgds(
             if int(name.removeprefix("sqc")) <= max_id
         }
     return available
+
+
+def fetch_rcsr_cgd(
+    cache_dir: Path | None = None, accept_licenses: bool = False
+) -> Path:
+    """Fetch the RCSR bulk CGD release into the local cache.
+
+    Same gate as every other source: the notice is shown and must be
+    accepted before anything is requested, and a cached file is reused
+    without touching the network.
+
+    Returns
+    -------
+    Path
+        The cached ``RCSRnets-2019-06-01.cgd``.
+
+    Raises
+    ------
+    SystemExit
+        If the terms are declined or the download fails.
+    """
+    require_acceptance(RCSR_SOURCE, accept=accept_licenses)
+    cache = Path(cache_dir) if cache_dir else default_cache_dir(RCSR_SOURCE.key)
+    available = fetch_files({RCSR_CGD_NAME: RCSR_CGD_URL}, cache)
+    if RCSR_CGD_NAME not in available:
+        raise SystemExit(
+            f"Could not download {RCSR_CGD_URL}. Check the connection, or "
+            f"place the file at {cache / RCSR_CGD_NAME} and run again."
+        )
+    return available[RCSR_CGD_NAME]
 
 
 def fetch_iza_cifs(

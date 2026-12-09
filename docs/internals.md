@@ -31,7 +31,7 @@ degrees of freedom per crystal system, and a bond-length-based cell objective.
 flowchart TD
     subgraph LIB["Libraries"]
         SBU["SBU library<br/>defaults.xyz + pormake.xyz + user XYZ"]
-        TOPO["Topology library<br/>topologies.json.gz (RCSR) + user CGD"]
+        TOPO["Topology library<br/>installed by autografs-topologies (RCSR) + user CGD"]
     end
     SBU --> SIEVE
     TOPO --> SIEVE
@@ -168,7 +168,7 @@ src/autografs/
 └── data/
     ├── defaults.xyz         63 curated SBUs
     ├── pormake.xyz          867 PORMAKE building blocks (MIT)
-    ├── topologies.json.gz   2686 RCSR nets, versioned JSON
+    ├── iza_aliases.json     55 IZA code -> RCSR name aliases (names only)
     └── uff4mof.py           UFF4MOF force-field parameters
 ```
 

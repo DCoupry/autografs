@@ -70,6 +70,23 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
 
+      # The package ships no net data. Tests that need the full RCSR
+      # library skip without it, so build it here through the same
+      # command and acceptance gate a user goes through. Cached on the
+      # converter's sources; a failed fetch leaves those tests skipped
+      # rather than failing the job.
+      - name: Cache the topology library
+        id: topologies
+        uses: actions/cache@v4
+        with:
+          path: ~/.autografs/topologies.json.gz
+          key: topologies-RCSRnets-2019-06-01-${{ hashFiles('src/autografs/cgd.py', 'src/autografs/topology_io.py') }}
+
+      - name: Build the topology library
+        if: steps.topologies.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: autografs-topologies --use_rcsr --accept-licenses
+
       - name: Run tests with pytest
         run: |
           pytest tests/ -v --cov=src/autografs --cov-report=xml --cov-report=term

@@ -22,6 +22,7 @@ from __future__ import annotations
 import gzip
 import json
 import logging
+import os
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import cast
@@ -129,6 +130,24 @@ FORMAT_VERSION = 1
 # stored coordinates are rounded: beyond this precision there is only
 # floating point noise, and file size matters at RCSR scale
 COORD_DECIMALS = 8
+
+
+LIBRARY_ENV = "AUTOGRAFS_TOPOLOGIES"
+
+
+def default_library_path() -> Path:
+    """Where the default topology library lives on this machine.
+
+    AuToGraFS ships no third-party net data. The default library is
+    built on the user's machine by ``autografs-topologies`` (after the
+    source's terms are accepted) and stored here:
+    ``~/.autografs/topologies.json.gz``, or the path in the
+    ``AUTOGRAFS_TOPOLOGIES`` environment variable when it is set.
+    """
+    override = os.environ.get(LIBRARY_ENV)
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".autografs" / "topologies.json.gz"
 
 
 def topology_to_dict(topology: Topology) -> dict:

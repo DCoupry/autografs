@@ -53,3 +53,12 @@ class ValidationError(AutografsError):
     free (0-periodic) molecules, or coincident atoms. Closure and
     overlap keep raising AlignmentError and OverlapError so existing
     handlers still catch them."""
+
+
+class MissingLibraryError(AutografsError, FileNotFoundError):
+    """No topology library is installed on this machine.
+
+    The wheel ships no third-party net data; ``autografs-topologies``
+    fetches and converts it locally after the source's terms are
+    accepted. Also a ``FileNotFoundError`` so generic handlers catch it.
+    """

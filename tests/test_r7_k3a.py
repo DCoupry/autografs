@@ -33,11 +33,12 @@ def _load(name):
 
 @pytest.fixture(scope="module")
 def library():
-    import autografs
-    from autografs.topology_io import load_topologies
+    from autografs.topology_io import default_library_path, load_topologies
 
-    bundled = Path(autografs.__file__).parent / "data" / "topologies.json.gz"
-    return load_topologies(bundled)
+    installed = default_library_path()
+    if not installed.exists():
+        pytest.skip("Requires the installed topology library")
+    return load_topologies(installed)
 
 
 @pytest.fixture(scope="module")

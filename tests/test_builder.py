@@ -15,19 +15,16 @@ import pytest
 
 from autografs.fragment import Fragment
 from autografs.topology import Topology
+from autografs.topology_io import default_library_path
 
 # =============================================================================
 # Test Markers
 # =============================================================================
 
 # Mark for tests requiring full installation with data files
-_DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "src", "autografs", "data")
 requires_data = pytest.mark.skipif(
-    not any(
-        os.path.exists(os.path.join(_DATA_DIR, name))
-        for name in ("topologies.json.gz", "topologies.pkl")
-    ),
-    reason="Requires topology data files",
+    not default_library_path().exists(),
+    reason="Requires the installed topology library (autografs-topologies --use_rcsr)",
 )
 
 

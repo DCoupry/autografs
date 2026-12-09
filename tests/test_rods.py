@@ -900,13 +900,13 @@ class TestHarvestRods:
 
 class TestPoeNetsInLibrary:
     def test_rod_poe_nets_ship_in_the_bundled_library(self):
-        from pathlib import Path
 
-        import autografs
-        from autografs.topology_io import load_topologies
+        from autografs.topology_io import default_library_path, load_topologies
 
-        bundled = Path(autografs.__file__).parent / "data" / "topologies.json.gz"
-        library = load_topologies(bundled)
+        installed = default_library_path()
+        if not installed.exists():
+            pytest.skip("Requires the installed topology library")
+        library = load_topologies(installed)
         for net in ("etb", "sra", "bnn"):
             assert net in library
 
@@ -1172,13 +1172,13 @@ class TestAxialRuns:
 def bundled_topologies():
     """The full shipped topology library (etb lives here, not in the
     reduced test fixture)."""
-    from pathlib import Path
 
-    import autografs
-    from autografs.topology_io import load_topologies
+    from autografs.topology_io import default_library_path, load_topologies
 
-    bundled = Path(autografs.__file__).parent / "data" / "topologies.json.gz"
-    return load_topologies(bundled)
+    installed = default_library_path()
+    if not installed.exists():
+        pytest.skip("Requires the installed topology library")
+    return load_topologies(installed)
 
 
 class TestHelicalRuns:

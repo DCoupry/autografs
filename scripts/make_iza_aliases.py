@@ -1,9 +1,9 @@
 """Regenerate src/autografs/data/iza_aliases.json.
 
-Maps IZA zeolite framework type codes onto RCSR nets already shipped in
-the default topology library: RCSR deliberately reuses IZA codes in
+Maps IZA zeolite framework type codes onto RCSR nets of the installed
+default topology library (``autografs-topologies --use_rcsr``): RCSR deliberately reuses IZA codes in
 lowercase for shared nets (FAU -> fau, LTA -> lta, ...). Only the code
-mapping ships - the net data is the RCSR data already in the wheel - so
+mapping ships - names only, no net data of either source - so
 this carries no IZA licensing exposure (issue #128, phase 1).
 
 Rules:
@@ -31,7 +31,7 @@ import json
 from pathlib import Path
 
 from autografs.data.iza_codes import IZA_CODES
-from autografs.topology_io import load_topologies
+from autografs.topology_io import default_library_path, load_topologies
 
 
 def _is_uniform_4c(payload: dict) -> bool:
@@ -43,7 +43,7 @@ def _is_uniform_4c(payload: dict) -> bool:
 
 def main() -> None:
     data_dir = Path(__file__).resolve().parents[1] / "src" / "autografs" / "data"
-    library = load_topologies(data_dir / "topologies.json.gz")
+    library = load_topologies(default_library_path())
     raw = dict(library.raw_items())
 
     aliases: dict[str, str] = {}

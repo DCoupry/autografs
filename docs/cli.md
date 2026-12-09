@@ -7,7 +7,7 @@ Two console commands are installed with the package.
 ## `autografs` — interactive wizard
 
 ```bash
-autografs                       # bundled libraries
+autografs                       # the installed topology library + shipped SBUs
 autografs --xyz my_sbus.xyz     # add custom building blocks
 autografs --topofile my_topologies.json.gz
 ```
@@ -48,7 +48,12 @@ same-connectivity orbits, and scripted use is what the Python API and
 ## `autografs-topologies` — topology library generator
 
 ```bash
-# regenerate the full RCSR library
+# build and install the default library (RCSR): shows the source's terms,
+# asks for acceptance, converts locally, writes ~/.autografs/topologies.json.gz
+autografs-topologies --use_rcsr
+autografs-topologies --use_rcsr --accept-licenses     # scripts, CI
+
+# write somewhere else instead of installing
 autografs-topologies --use_rcsr -o topologies.json.gz
 
 # convert your own CGD nets (optionally merged with RCSR)
@@ -58,6 +63,15 @@ autografs-topologies -i my_nets.cgd --use_rcsr -o combined.json.gz
 # admit vertices above the default 24-connected cap
 autografs-topologies --use_rcsr --max-connectivity 32 -o big.json.gz
 ```
+
+AuToGraFS ships no third-party net data. Every external source goes through
+this one command and one acceptance gate: `--use_rcsr`, `--use_iza` and
+`--use_epinet` each print the source's terms before anything is requested, and
+`--accept-licenses` accepts all the requested ones for a non-interactive run.
+Downloads are cached under `~/.autografs/cache/<source>`. Without `-o` the
+result becomes the default library `Autografs()` loads; set
+`AUTOGRAFS_TOPOLOGIES` to keep it elsewhere. With no library installed,
+`Autografs()` raises `MissingLibraryError` naming this command.
 
 See [Extending the libraries](extending.md#custom-topologies) for the input
 format.
