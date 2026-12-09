@@ -44,6 +44,55 @@ A ready-made way to obtain custom SBUs is to
 [deconstruct or harvest](deconstruction.md) them from existing structures;
 `write_xyz` emits exactly this format.
 
+### Importing molecules without dummies
+
+`autografs.sbu_import` builds the same kind of `Fragment` from an ordinary
+molecule — a pymatgen `Molecule`, any file `Molecule.from_file` reads, or a
+SMILES string — placing one `X` per recognised binding group:
+
+| group | anchor | dummy direction |
+|---|---|---|
+| carboxylate / carboxylic acid | backbone C (the whole `-COO(H)` is removed) | backbone C → carboxyl C |
+| pyridyl (ring N bonded to two C, six-ring) | N | along the lone pair |
+| nitrile (terminal N≡C) | N | continues C → N |
+| `anchors=[i, ...]` | atom `i` | replaces its lowest-index H, else its open valence |
+| `dummies=[i, ...]` | — | atom `i` itself becomes `X` |
+
+Removing the carboxylate follows the shipped convention: the carboxylate
+carbons belong to the metal node (`Zn_mof5_octahedral`), so terephthalic acid
+imports as the bare ring, connection-for-connection `Benzene_linear`, and pairs
+with the shipped carboxylate nodes. Each automatic dummy sits one covalent
+radius from its anchor (the cut-bond midpoint `deconstruct` uses); only its
+direction matters. Bonds are perceived by a plain covalent-radius rule.
+
+```python
+from autografs import Autografs
+from autografs.fragment import Fragment
+
+bdc = Fragment.from_file("terephthalic_acid.xyz", name="my_bdc")
+mofgen = Autografs()
+mofgen.add_building_unit(bdc)            # now visible to the sieve and build()
+# SMILES needs the optional extra: pip install "autografs[smiles]"
+bpy = Fragment.from_smiles("c1cc(ccn1)-c1ccncc1", name="my_bpy")
+```
+
+SMILES goes through RDKit (ETKDG embedding with a fixed seed, then MMFF94, UFF
+as fallback); anchor indices then refer to RDKit's atom order after adding
+hydrogens. `find_binding_sites(molecule)` reports what would be detected
+without building anything. Only these groups are detected: anything else
+(phosphonates, azolates, amines, metal clusters) needs `anchors=`/`dummies=`
+or a hand-written XYZ. Tested: an imported terephthalate builds MOF-5 on the
+fixture `pcu` (net verified, `validate()` clean, a ≈ 12.9 Å).
+
+Caveats: the pyridyl rule matches *any* six-ring N between two carbons, so
+triazine, pyrimidine and pyrazine ring N are detected too — a TATB-like
+triazine tricarboxylate imports 6-connected unless you pass
+`binding_groups=("carboxylate",)`. An explicit anchor may not be a hydrogen
+(anchor its heavy-atom neighbour, or make the H itself the dummy with
+`dummies=`), nor an atom a detector already uses or removes; overlapping sites
+raise `ValueError`. Two carboxylates on one backbone carbon (malonate-like)
+give two dummies on the same anchor, by design.
+
 ## Custom topologies
 
 The topology library is a **versioned JSON format** (diffable, safe to share —
