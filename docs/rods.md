@@ -495,6 +495,19 @@ cut list never held the rod's own continuation, so the verifier supplies the
 continuation from the run — consecutive repeats bonded within the period, the
 last closing on the first across the run's generator.
 
+A structure holding **several rods of one species** in one periodic
+component has its own blueprint too:
+`rod_topology_from_deconstruction_multi(result)` returns
+`(topology, runs, lateral_mapping, rod_fragment)` with one run per rod, each
+rod treated exactly as the single-rod path treats its one (on a one-rod
+structure it is that path, with `runs == [run]`). Both hands of a helix
+count as one species, and each run keeps its own rod's signed screw. Check
+it with `mof.verify_net(topology, runs=runs)`; a supercell's multi-rod
+blueprint has the same rod-form signature as the primitive cell's one-rod
+blueprint, and a primitive build verifies against it. Building on it is not
+wired up (`build_rod_framework` takes one `run`, and places several rods on
+helical runs only), and interpenetrated structures are refused.
+
 ## Editing rod frameworks
 
 `Framework.is_rod` flags a rod build. Because rods carry explicit

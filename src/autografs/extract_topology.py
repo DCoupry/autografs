@@ -713,9 +713,7 @@ def _rod_run_slots(
             for _index, mid, atom in node_cuts
         ]
         tags = [cut_index + 1 for cut_index, _mid, _atom in node_cuts]
-        slots.append(
-            _slot_fragment(center, carts, tags, f"{prefix}repeat_{bin_index}")
-        )
+        slots.append(_slot_fragment(center, carts, tags, f"{prefix}repeat_{bin_index}"))
         run_slots.append(len(slots) - 1)
 
     direction = (
