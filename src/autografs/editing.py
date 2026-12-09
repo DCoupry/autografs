@@ -90,22 +90,28 @@ def _reject_rod(framework: Framework, operation: str) -> None:
         )
 
 
-def _rod_lateral_refusal(framework: Framework, site: int) -> str | None:
+def _rod_lateral_refusal(
+    framework: Framework, site: int, rods: set[str] | None = None
+) -> str | None:
     """Why ``site`` of a rod framework cannot be functionalized, or None.
 
     Functionalization is the one tag-free edit: it replaces a terminal
     atom in place, so it is well defined on a rod framework's finite
     LATERAL linkers. It stays refused on rod atoms (the rod is an
     infinite unit with no finite SBU to decorate, and its repeats are
-    copies of one template) and on any atom whose only bond crosses
-    into another slot - rod frameworks carry no anchor tags, so that
-    explicit inter-unit edge is how a connection point is recognized.
+    copies of one template) and on any atom with a bond into another
+    slot - rod frameworks carry no anchor tags, so that explicit
+    inter-unit edge is how a connection point is recognized. ``rods``
+    is the precomputed ``rod_fingerprint.rod_names(framework)``, so a
+    caller checking many atoms scans the slots once.
     """
-    from autografs.rod_fingerprint import rod_names
+    if rods is None:
+        from autografs.rod_fingerprint import rod_names
 
+        rods = rod_names(framework)
     graph = framework.graph
     data = graph.nodes[site]
-    if data.get("sbu") in rod_names(framework):
+    if data.get("sbu") in rods:
         return (
             f"Atom {site} belongs to the rod; functionalize is not defined for "
             "rod atoms of a rod framework, only for its lateral linkers."
@@ -613,7 +619,11 @@ def functionalizable_sites(
     See Framework.functionalizable_sites for the user-facing docs.
     """
     graph = framework.graph
-    is_rod = framework.is_rod
+    rods: set[str] | None = None
+    if framework.is_rod:
+        from autografs.rod_fingerprint import rod_names
+
+        rods = rod_names(framework)  # once per call, not per candidate
     sites = []
     for node, data in graph.nodes(data=True):
         if data["symbol"] != symbol:
@@ -628,7 +638,7 @@ def functionalizable_sites(
         order = graph.edges[node, neighbors[0]].get("bond_order", 1.0)
         if order > _SINGLE_BOND_MAX_ORDER:
             continue
-        if is_rod and _rod_lateral_refusal(framework, node) is not None:
+        if rods is not None and _rod_lateral_refusal(framework, node, rods):
             continue  # rod atoms and rod-framework connection points
         sites.append(node)
     return sorted(sites)
@@ -680,10 +690,13 @@ def functionalize(
     if framework.is_rod:
         # rod frameworks: lateral linker atoms only (see
         # _rod_lateral_refusal); checked up front, before any grafting
+        from autografs.rod_fingerprint import rod_names
+
+        rods = rod_names(framework)
         for site in indices:
             if site not in framework.graph:
                 raise ValueError(f"No atom with index {site}.")
-            reason = _rod_lateral_refusal(framework, site)
+            reason = _rod_lateral_refusal(framework, site, rods)
             if reason is not None:
                 raise ValueError(reason)
     group, dummy, head = _load_functional_group(functional_group)

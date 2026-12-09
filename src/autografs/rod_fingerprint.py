@@ -37,9 +37,11 @@ finite MOF are never the same assembly.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import gcd
 from typing import TYPE_CHECKING
+
+import numpy as np
 
 from autografs.deconstruct import Deconstruction, match_fragment
 from autografs.fingerprint import _SUFFIX
@@ -56,8 +58,9 @@ __all__ = [
     "from_deconstruction",
     "from_framework",
     "match_rod",
+    "mirrored_repeat",
+    "rod_handedness",
     "rod_names",
-    "rod_slots",
 ]
 
 
@@ -238,16 +241,164 @@ def rod_names(framework: Framework) -> set[str]:
     return {slots[0]}
 
 
-def rod_slots(framework: Framework) -> set[int]:
-    """Slot ids holding rod repeats (see :func:`rod_names`)."""
+#: Below this |normalized torsion| a rod's repeat helix counts as
+#: achiral (a straight rod, or a 2_1 screw whose 180-degree turn has no
+#: sense); a 3_1 or 4_1 helix sits far above it.
+HANDEDNESS_TOLERANCE = 0.05
+
+
+def rod_handedness(framework: Framework) -> dict[int, int]:
+    """Measured helix sense of every rod-repeat slot of a rod framework.
+
+    ``build_rod`` fills an opposite-handed run with the **reflected**
+    rod template while still recording the library rod's name, so the
+    ``sbu`` provenance alone cannot tell the two hands apart (etb and
+    every centrosymmetric cross-linked rod net place both). The sense
+    is read from the geometry instead: each repeat slot is walked along
+    its own rod (prev/next repeat through the rod-rod bonds, periodic
+    images resolved by min-image rounding) to four consecutive repeats,
+    and the torsion of every template atom's path through them is
+    summed - every off-axis atom of a screw rod traces a helix of the
+    same sense, ``sign(screw angle x axial step)``, which is the sign
+    ``RodRepeat.screw_angle`` carries (axial step normalized positive).
+
+    Returns ``{slot: +1 | -1 | 0}``: +1 right-handed (positive screw
+    angle), -1 left-handed, 0 achiral (straight rod, 180-degree screw,
+    or a slot whose rod neighbours could not be resolved).
+    """
     names = rod_names(framework)
-    return {slot for slot, sbu in framework.slots.items() if sbu in names}
+    graph = framework.graph
+    cell = framework.cell
+    inverse = np.linalg.inv(cell)
+    members: dict[int, list[int]] = {}
+    for node in sorted(graph):
+        data = graph.nodes[node]
+        if data.get("sbu") in names:
+            members.setdefault(data["slot"], []).append(node)
+    coords = {
+        slot: np.array([graph.nodes[n]["coord"] for n in nodes], dtype=float)
+        for slot, nodes in members.items()
+    }
+    # neighbour states of each slot placed at the origin: (slot, image)
+    neighbours: dict[int, set[tuple[int, tuple[int, int, int]]]] = {
+        slot: set() for slot in members
+    }
+    for slot, nodes in members.items():
+        for node in nodes:
+            for other in graph[node]:
+                other_slot = graph.nodes[other].get("slot")
+                if other_slot == slot or other_slot not in members:
+                    continue
+                delta = (
+                    np.asarray(graph.nodes[other]["coord"], dtype=float)
+                    - np.asarray(graph.nodes[node]["coord"], dtype=float)
+                ) @ inverse
+                image = tuple(int(-k) for k in np.round(delta))
+                neighbours[slot].add((other_slot, image))  # type: ignore[arg-type]
+
+    def _placed(state: tuple[int, tuple[int, int, int]]) -> np.ndarray:
+        slot, image = state
+        return np.asarray(coords[slot] + np.asarray(image, dtype=float) @ cell)
+
+    hands: dict[int, int] = {}
+    for slot in members:
+        if len(neighbours[slot]) != 2:
+            hands[slot] = 0  # not a simple chain: no defined sense
+            continue
+        walk = [(slot, (0, 0, 0)), min(neighbours[slot])]
+        while len(walk) < 4:
+            current_slot, current_image = walk[-1]
+            if len(neighbours[current_slot]) != 2:
+                break
+            steps = [
+                (s, tuple(a + b for a, b in zip(current_image, image, strict=True)))
+                for s, image in neighbours[current_slot]
+            ]
+            forward = [state for state in steps if state != walk[-2]]
+            if len(forward) != 1:
+                break
+            walk.append(forward[0])  # type: ignore[arg-type]
+        sizes = {len(coords[s]) for s, _ in walk}
+        if len(walk) < 4 or len(sizes) != 1:
+            hands[slot] = 0
+            continue
+        points = np.stack([_placed(state) for state in walk])  # (4, n, 3)
+        a, b, c = points[1] - points[0], points[2] - points[1], points[3] - points[2]
+        torsion = np.einsum("ij,ij->i", np.cross(a, b), c)
+        norms = (
+            np.linalg.norm(a, axis=1)
+            * np.linalg.norm(b, axis=1)
+            * np.linalg.norm(c, axis=1)
+        )
+        valid = norms > 1e-12
+        if not valid.any():
+            hands[slot] = 0
+            continue
+        sense = float(np.mean(torsion[valid] / norms[valid]))
+        hands[slot] = 0 if abs(sense) < HANDEDNESS_TOLERANCE else int(np.sign(sense))
+    return hands
+
+
+def mirrored_repeat(repeat: RodRepeat) -> RodRepeat:
+    """The enantiomer of a rod repeat: azimuths and screw angle negated.
+
+    Exactly what ``build_rod`` places on an opposite-handed run (the
+    template reflected through its local xz plane, y -> -y).
+    """
+    angle = -repeat.screw_angle
+    if angle <= -180.0:
+        angle += 360.0
+    return replace(repeat, angular=-repeat.angular, screw_angle=angle)
+
+
+def _hand_of(repeat: RodRepeat) -> int:
+    """Sign of a repeat's screw sense; 0 for no screw or a half turn."""
+    angle = repeat.screw_angle
+    if abs(angle) < 1.0 or abs(angle) > 179.0:
+        return 0
+    return 1 if angle > 0 else -1
+
+
+def _rod_counts(
+    framework: Framework,
+    names: set[str],
+    rods: Mapping[str, RodFragment | RodRepeat] | None,
+) -> Counter[str]:
+    """Rod-repeat counts per rod identity, the two hands told apart."""
+    hands = rod_handedness(framework)
+    slot_names = framework.slots
+    per_name: dict[str, Counter[int]] = {}
+    for slot, hand in hands.items():
+        per_name.setdefault(slot_names[slot], Counter())[hand] += 1
+    counts: Counter[str] = Counter()
+    for name, by_hand in per_name.items():
+        library_rod = rods.get(name) if rods is not None else None
+        if library_rod is not None:
+            repeat = _repeat_of(library_rod)
+            own = _hand_of(repeat)
+            for hand, count in by_hand.items():
+                if hand == 0 or own == 0 or hand == own:
+                    counts[name] += count
+                    continue
+                # the reflected template: its own identity in the vocabulary
+                base = _SUFFIX.sub("", name)
+                matched = match_rod(rods, mirrored_repeat(repeat), base)  # type: ignore[arg-type]
+                counts[matched if matched is not None else f"unmatched:{base}"] += count
+        elif {+1, -1} <= set(by_hand):
+            # both hands, no vocabulary to say which is the library rod:
+            # label them by measured sense (achiral slots join the +)
+            counts[f"{name}(-)"] += by_hand[-1]
+            counts[f"{name}(+)"] += by_hand[+1] + by_hand[0]
+        else:
+            counts[name] += sum(by_hand.values())
+    return counts
 
 
 def from_framework(
     framework: Framework,
     nets: tuple[str, ...] | None = None,
     fold: int = 1,
+    rods: Mapping[str, RodFragment | RodRepeat] | None = None,
 ) -> RodAssemblyFingerprint:
     """Rod-aware fingerprint of a ``build_rod`` framework.
 
@@ -258,10 +409,23 @@ def from_framework(
     from the framework name ``build_rod`` sets (``<topology>_<rod>``);
     pass it explicitly for renamed frameworks. ``fold`` as in the
     finite ``fingerprint.from_framework``.
+
+    **Handedness.** A multi-rod build places the reflected template on
+    opposite-handed runs under the same ``sbu`` name, so each repeat's
+    sense is measured (:func:`rod_handedness`). With ``rods`` (the
+    vocabulary the framework was built from, e.g. ``harvest.rods``)
+    a repeat of the library rod's own sense keeps its name and a
+    mirrored one is renamed to the vocabulary entry matching
+    :func:`mirrored_repeat` (``RodRepeat.matches``, signed screw), or
+    ``unmatched:<base>`` when the vocabulary holds only one hand -
+    the same names ``from_deconstruction`` gives the two enantiomers.
+    Without ``rods``, a single-handed build keeps the plain name and a
+    two-handed one is split into ``<name>(+)`` / ``<name>(-)`` by
+    measured sense (which hand is the library rod is not recorded).
     """
     names = rod_names(framework)
     counts = Counter(framework.slots.values())
-    rod_counts = Counter({n: c for n, c in counts.items() if n in names})
+    rod_counts = _rod_counts(framework, names, rods)
     block_counts = Counter({n: c for n, c in counts.items() if n not in names})
     if nets is None:
         # build_rod names the framework "<topology>_<rod>"; editing
