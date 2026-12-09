@@ -149,6 +149,10 @@ class TestIdentifyNet:
         from autografs.net import _SIGNATURE_CACHE
 
         topology = copy.deepcopy(mofgen.topologies["pcu"])
+        # collect first: topologies left in reference cycles by earlier
+        # tests are still in the weak cache, and would otherwise be
+        # collected by the gc.collect() below and miscounted
+        gc.collect()
         before = len(_SIGNATURE_CACHE)
         matches = identify_net(
             topology_quotient_edges(topology), {"pcu_copy": topology}
