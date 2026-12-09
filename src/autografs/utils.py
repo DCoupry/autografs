@@ -73,6 +73,13 @@ def copy_graph_markers(source, target) -> None:
             target["rod_empty_slots"] = list(source["rod_empty_slots"])
     if source.get("empty_slots"):
         target["empty_slots"] = list(source["empty_slots"])
+    # heterostructure stacking record (autografs.heterostack): the
+    # strain absorbed by the top layer must survive save/load
+    for key in ("heterostack_strain", "heterostack_angle"):
+        if key in source:
+            target[key] = float(source[key])
+    if "heterostack_cells" in source:
+        target["heterostack_cells"] = [int(n) for n in source["heterostack_cells"]]
 
 
 def format_indices(iterable: Iterable[int]) -> str:

@@ -1564,6 +1564,55 @@ class Framework:
         label = mode if sequence is None else f"stack{count}"
         return Framework(stacked, name=f"{self.name}_{label}")
 
+    def stack_with(
+        self,
+        other: Framework,
+        interlayer: float = DEFAULT_INTERLAYER,
+        offset: tuple[float, float] = (0.0, 0.0),
+        *,
+        angle: float = 0.0,
+        max_strain: float = 0.0,
+        max_index: int = 8,
+        max_atoms: int = 20000,
+    ) -> Framework:
+        """Stack a DIFFERENT 2D layer on top of this one (heterobilayer).
+
+        Finds the smallest common in-plane supercell of the two layer
+        lattices (top layer optionally rotated by ``angle``), keeps this
+        layer exact and absorbs the mismatch as a strain of ``other``,
+        recorded with the built angle and cells per layer as the
+        ``heterostack_strain``/``heterostack_angle``/``heterostack_cells``
+        graph attributes. See ``autografs.heterostack``.
+
+        Raises
+        ------
+        StackingError
+            If either framework is not a flat layer slab, no common
+            supercell exists within ``max_index``/``max_strain``, or the
+            cell exceeds ``max_atoms``.
+
+        Examples
+        --------
+        >>> hetero = sql_layer.stack_with(hcb_layer, max_strain=0.03)
+        >>> hetero.graph.graph["heterostack_strain"]
+        """
+        if interlayer <= 0:
+            raise ValueError(f"Interlayer spacing must be positive, got {interlayer}.")
+        self._require_layer_slab(interlayer)
+        other._require_layer_slab(interlayer)
+        from autografs.heterostack import heterostructure_bilayer
+
+        return heterostructure_bilayer(
+            self,
+            other,
+            interlayer=interlayer,
+            angle=angle,
+            offset=offset,
+            max_strain=max_strain,
+            max_index=max_index,
+            max_atoms=max_atoms,
+        )
+
     def _require_layer_slab(self, interlayer: float) -> None:
         """Validate the padded-slab layer convention before stacking.
 
