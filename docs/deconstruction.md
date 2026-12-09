@@ -44,6 +44,43 @@ blind to edge decoration; the per-subframework entries in
 `subframework_nets` carry it too. Multiple candidates are returned as a
 list rather than silently picking one.
 
+Signatures are an invariant, not a proof: `bcu` and `hex` share every
+coordination sequence, so a library holding both returns both. For an
+exact answer, `identify_net(edges, topologies, exact=True)` confirms
+each signature match with `autografs.net_exact.nets_isomorphic`, a
+Systre-style test (Delgado-Friedrichs & O'Keeffe 2003): each quotient
+graph is reduced to one connected d-periodic net (gauge along a
+spanning tree, integer basis of the cycle lattice), placed
+barycentrically in exact rational arithmetic, and an isomorphism is
+searched for as an affine map of the placements, every candidate
+verified exactly. The answer does not depend on the cell, lattice
+basis (any GL(3,Z) change, or a supercell), vertex gauge or numbering
+either side is written in; interpenetrated quotients compare one
+component. It is `True`/`False` only for **stable** nets: when two
+vertices of the periodic graph collide in the barycentric placement
+the method proves nothing and the result is `None`, which
+`identify_net` reports in `NetMatches.undecided`, never in the match
+list (refuted names are dropped; a tier left with neither falls
+through to the next). Disconnected or non-periodic quotients are
+`None` too. Off by default, so plain identification is unchanged;
+nothing yet calls it with `exact=True`, and it has been exercised on
+the six fixture nets, the `bcu`/`hex` pair and synthetic cases only,
+not on the full library.
+
+```python
+from autografs.net import contract_quotient_edges, identify_net
+from autografs.net_exact import nets_isomorphic
+
+matches = identify_net(edges, mofgen.topologies, exact=True)
+matches, matches.tier, matches.undecided
+nets_isomorphic(contract_quotient_edges(edges_a), contract_quotient_edges(edges_b))
+```
+
+Caps (1-coordinated vertices) sit on their neighbour in any
+barycentric placement, so a quotient carrying them is unstable as
+given: prune it with `contract_quotient_edges(edges, contract=False)`
+first (`identify_net` does this at each tier).
+
 Interpenetrated (catenated) structures are handled: each periodic
 subframework is a separate connected component, identified on its own,
 so `n_periodic_components` gives the fold and `subframework_nets` the

@@ -771,8 +771,7 @@ def identify_net(
     exact_matches = sorted(
         name
         for name in candidates
-        if _topology_signature_cached(topologies[name], shells, False)
-        == uncontracted
+        if _topology_signature_cached(topologies[name], shells, False) == uncontracted
     )
     if exact:
         confirmed, undecided = _confirm_exactly(

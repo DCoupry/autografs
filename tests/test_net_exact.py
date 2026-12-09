@@ -75,9 +75,8 @@ def _disguise(edges: Counter, seed: int) -> Counter:
     rng = np.random.default_rng(seed)
     basis = _random_unimodular(rng)
     vertices = sorted({v for a, b, _ in edges for v in (a, b)})
-    relabel = dict(
-        zip(vertices, (int(x) + 100 for x in rng.permutation(len(vertices))))
-    )
+    labels = [int(x) + 100 for x in rng.permutation(len(vertices))]
+    relabel = dict(zip(vertices, labels, strict=True))
     gauge = {v: rng.integers(-2, 3, size=3) for v in vertices}
     out: Counter = Counter()
     for (a, b, voltage), mult in edges.items():
@@ -119,7 +118,12 @@ class TestSelfIsomorphism:
 
     @pytest.mark.parametrize(
         ("name", "size"),
-        [("pcu", (2, 1, 3)), ("dia", (2, 1, 3)), ("srs", (2, 1, 3)), ("sql", (2, 3, 1))],
+        [
+            ("pcu", (2, 1, 3)),
+            ("dia", (2, 1, 3)),
+            ("srs", (2, 1, 3)),
+            ("sql", (2, 3, 1)),
+        ],
     )
     def test_supercell_is_isomorphic(self, quotients, name, size):
         edges = contract_quotient_edges(quotients[name])

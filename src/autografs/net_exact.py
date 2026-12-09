@@ -219,7 +219,7 @@ def _sub(a: Vec, b: Vec) -> Vec:
     return tuple(x - y for x, y in zip(a, b, strict=True))
 
 
-def _matvec(matrix: list[list[Fraction]], vec: Vec | IntVec) -> Vec:
+def _matvec(matrix: list[list[Fraction]], vec: tuple[Fraction | int, ...]) -> Vec:
     return tuple(
         sum((m * v for m, v in zip(row, vec, strict=True)), Fraction(0))
         for row in matrix
