@@ -360,7 +360,13 @@ def find_mmtypes(
         if not coordinations_compat:
             # problem with the coordinations. use angles
             coordinations_compat = atom_compat
-        # TODO: if < 10% diff in angle error, use radii error
+        # TODO: if < 10% diff in angle error, use radii error.
+        # Deliberately NOT done (measured 2026-12): on the shipped SBUs
+        # (defaults.xyz + pormake.xyz) 10916 atoms are near-ties under
+        # that rule, and a radius tie-break (mean |d - (r_t + r_nbr)|)
+        # retypes 927 of them - C_R->C_2 on 648, Zn3+2->Zn3f2 on 143
+        # (MOF-5's Zn among them), Mo6+6->Mo4f2 on 39, ... - which
+        # would change every UFF export and relaxation downstream.
         best = min(coordinations_compat, key=lambda t: abs(t.angle - angle))
         mmtypes.append(best.symbol)
     return mmtypes

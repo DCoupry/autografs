@@ -126,6 +126,14 @@ flowchart LR
     PE --> FW
 ```
 
+Everything a script needs is importable from the package root: besides
+`Autografs`, `Fragment`, `Topology`, `Framework`, `Deconstruction` and
+`HarvestResult`, `autografs` exports every exception in the
+`AutografsError` hierarchy (including `ValidationError`, `StackingError`,
+`TopologyExtractionError` and `MissingLibraryError`), the validation
+report types (`ValidationReport`, `Check`, `BuildAssessment`,
+`SlotAssessment`) and the rod types (`RodRepeat`, `RodFragment`).
+
 ## Repository architecture
 
 ```
