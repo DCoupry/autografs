@@ -67,6 +67,10 @@ relax = [
     "lammps-interface>=0.2.2",
     "lammps",
 ]
+# SMILES import of building units (autografs.sbu_import.fragment_from_smiles)
+smiles = [
+    "rdkit>=2023.9",
+]
 
 [project.urls]
 Homepage = "https://github.com/DCoupry/autografs"
