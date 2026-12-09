@@ -151,9 +151,11 @@ of a linker); a part with no bond to any fully occupied site is
 partially occupied solvent and dropped; parts that clash are resolved
 to the highest-occupancy alternative (the common two-orientation ring
 flip); a lone attached part is kept above half occupancy and dropped
-below (a part whose only rivals lost to a higher-occupancy one is
-treated as lone, never promoted). Whatever it cannot settle without
-guessing — alternatives tied in occupancy that clash, a mixed site with
+below (a part with any rival already lost to a higher-occupancy one —
+and, transitively, every part clashing with it — is treated as lone,
+never promoted). Whatever it cannot settle without
+guessing — alternatives tied in occupancy that clash, two such lone
+parts both above half occupancy that clash, a mixed site with
 no majority, a part that clashes with itself (e.g. 0.5/0.5 orientations
 bonded into one group), a lone half-occupied part, a minority part that
 bridges two or more ordered sites with no kept part bridging the same
@@ -162,7 +164,12 @@ orientations 60° apart), a partial site clashing with its own periodic
 image — raises `DeconstructionError`.
 `result.disorder` (a `DisorderResolution`, None for ordered input)
 records every dropped site with its reason (`clash`, `alternative`,
-`solvent`, `minority`) and every substitution. The thresholds
+`solvent`, `minority`) and every substitution. Note that a pendant group
+disordered over several non-clashing positions below half occupancy
+(e.g. –NH2 at 0.25 on each of four ring carbons, IRMOF-3 / UiO-66-NH2
+style) has no clashing alternative, so every position is dropped as
+`minority` and the linker comes out unfunctionalised — check
+`result.disorder` for such drops. The thresholds
 (`CLASH_FACTOR`, `H_H_CLASH`, `BOND_SLACK`, `OCCUPANCY_TOLERANCE`) are
 module constants; they are tested on synthetic and constructed
 (disordered MOF-5) structures, not calibrated on an experimental
