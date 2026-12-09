@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from pymatgen.core.structure import Molecule
 
     from autografs.elastic import ElasticProperties
+    from autografs.fragment import Fragment
     from autografs.lammps_data import LammpsData
     from autografs.net import HelicalRun, SlotRun
     from autografs.porosity import (
@@ -1288,6 +1289,129 @@ class Framework:
 
         return functionalize(self, index=index, functional_group=functional_group)
 
+    def substitute(
+        self,
+        old: str,
+        new: Fragment,
+        fraction: float | None = None,
+        slots: Iterable[int] | None = None,
+        seed: int | None = None,
+        max_rmsd: float = 0.35,
+        bond_tolerance: float | None = None,
+    ) -> Framework:
+        """Replace placed SBUs of one name by another Fragment.
+
+        The multivariate (mixed-linker) edit: swaps a seeded random
+        fraction, or an explicit list, of the placed ``old`` units for
+        ``new``, rigidly fitted onto the bonds the old unit made, so
+        every bond to the neighbours is kept. Combine with
+        ``supercell`` for statistical mixtures::
+
+            mtv = mof.supercell(2).substitute(
+                "Benzene_linear", amino_linker, fraction=0.5, seed=42
+            )
+
+        Neighbours and the cell do not move: a replacement whose arm
+        span differs from the old unit's leaves strained bonds (logged;
+        gate them with ``bond_tolerance``) for ``relax`` to settle.
+        Implementation and placement details: ``autografs.substitution``.
+
+        Parameters
+        ----------
+        old : str
+            Name of the placed SBU to replace (see ``slots``).
+        new : Fragment
+            The replacement, e.g. ``mofgen.sbu[name]`` or an edited
+            copy; must have one connection point per bond the old unit
+            makes, and a name (it becomes the atoms' ``sbu``).
+        fraction : float or None, optional
+            Fraction of the ``old`` units to replace, rounded and drawn
+            without replacement from a seeded generator.
+        slots : Iterable[int] or None, optional
+            Explicit slot indices instead. Exactly one of ``fraction``
+            and ``slots`` must be given.
+        seed : int or None, optional
+            Seed for the sampling generator.
+        max_rmsd : float, optional
+            Directional RMSD gate between the old connections and the
+            replacement's arms (the sieve's default, 0.35).
+        bond_tolerance : float or None, optional
+            Raise AlignmentError if any re-made bond deviates more than
+            this (Angstrom) from its covalent length. None (default)
+            only logs the worst deviation.
+
+        Returns
+        -------
+        Framework
+            A new Framework (partial charges dropped); this one is
+            unchanged. Substituted atoms are appended after the rest.
+
+        Raises
+        ------
+        ValueError
+            On rod frameworks, unknown names/slots, a connection count
+            mismatch, or a slot bonded to its own periodic image.
+        AlignmentError
+            When the replacement's arms do not fit (``max_rmsd``) or a
+            bond misses ``bond_tolerance``.
+        """
+        from autografs.substitution import substitute_sbu
+
+        return substitute_sbu(
+            self,
+            old,
+            new,
+            fraction=fraction,
+            slots=slots,
+            seed=seed,
+            max_rmsd=max_rmsd,
+            bond_tolerance=bond_tolerance,
+        )
+
+    def exchange_metal(
+        self,
+        old: str,
+        new: str,
+        fraction: float | None = None,
+        seed: int | None = None,
+    ) -> Framework:
+        """Swap the element of metal sites (mixed-metal frameworks).
+
+        Every ``old`` atom, or a seeded random fraction of them, becomes
+        ``new``; their UFF4MOF types are re-derived from their bonded
+        neighbours with the builder's typing rule (coordination, then
+        bond angle). Geometry is unchanged - relax afterwards to adapt
+        the metal-ligand distances. Atom ``sbu`` provenance keeps the
+        library name the unit was built from. Sites are selected by
+        element symbol across the whole framework, atoms added by
+        ``functionalize`` or defect capping included.
+
+        Parameters
+        ----------
+        old, new : str
+            Metal element symbols.
+        fraction : float or None, optional
+            Fraction of the ``old`` sites to exchange; None exchanges
+            all of them.
+        seed : int or None, optional
+            Seed for the sampling generator.
+
+        Returns
+        -------
+        Framework
+            A new Framework (partial charges dropped); this one is
+            unchanged.
+
+        Raises
+        ------
+        ValueError
+            On rod frameworks, non-metal or unknown elements, an
+            element with no UFF4MOF type, or no ``old`` atom present.
+        """
+        from autografs.substitution import exchange_metal
+
+        return exchange_metal(self, old, new, fraction=fraction, seed=seed)
+
     # ------------------------------------------------------------------
     # layer stacking
     # ------------------------------------------------------------------
@@ -1439,6 +1563,55 @@ class Framework:
         stacked = replicated_graph(self, shifts, cell=new_cell)
         label = mode if sequence is None else f"stack{count}"
         return Framework(stacked, name=f"{self.name}_{label}")
+
+    def stack_with(
+        self,
+        other: Framework,
+        interlayer: float = DEFAULT_INTERLAYER,
+        offset: tuple[float, float] = (0.0, 0.0),
+        *,
+        angle: float = 0.0,
+        max_strain: float = 0.0,
+        max_index: int = 8,
+        max_atoms: int = 20000,
+    ) -> Framework:
+        """Stack a DIFFERENT 2D layer on top of this one (heterobilayer).
+
+        Finds the smallest common in-plane supercell of the two layer
+        lattices (top layer optionally rotated by ``angle``), keeps this
+        layer exact and absorbs the mismatch as a strain of ``other``,
+        recorded with the built angle and cells per layer as the
+        ``heterostack_strain``/``heterostack_angle``/``heterostack_cells``
+        graph attributes. See ``autografs.heterostack``.
+
+        Raises
+        ------
+        StackingError
+            If either framework is not a flat layer slab, no common
+            supercell exists within ``max_index``/``max_strain``, or the
+            cell exceeds ``max_atoms``.
+
+        Examples
+        --------
+        >>> hetero = sql_layer.stack_with(hcb_layer, max_strain=0.03)
+        >>> hetero.graph.graph["heterostack_strain"]
+        """
+        if interlayer <= 0:
+            raise ValueError(f"Interlayer spacing must be positive, got {interlayer}.")
+        self._require_layer_slab(interlayer)
+        other._require_layer_slab(interlayer)
+        from autografs.heterostack import heterostructure_bilayer
+
+        return heterostructure_bilayer(
+            self,
+            other,
+            interlayer=interlayer,
+            angle=angle,
+            offset=offset,
+            max_strain=max_strain,
+            max_index=max_index,
+            max_atoms=max_atoms,
+        )
 
     def _require_layer_slab(self, interlayer: float) -> None:
         """Validate the padded-slab layer convention before stacking.

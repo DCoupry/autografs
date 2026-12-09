@@ -80,5 +80,44 @@ for cand in commensurate_twists(layer.cell, max_index=10):
     print(f"{cand.angle:8.3f}°  {cand.n_cells} cells/layer  strain {cand.strain:.1e}")
 ```
 
+## Heterostructures (two different layers)
+
+`stack` only ever copies one layer onto itself. To stack a *different*
+layer on top — another net, or the same net built with a longer linker —
+use `stack_with`:
+
+```python
+hetero = layer_a.stack_with(layer_b, interlayer=3.4, max_strain=0.02)
+hetero.graph.graph["heterostack_cells"]    # [cells of a, cells of b], e.g. [16, 25]
+hetero.graph.graph["heterostack_strain"]   # strain absorbed by layer_b
+hetero.graph.graph["heterostack_angle"]    # relative angle actually built
+```
+
+`autografs.heterostack.common_supercell` enumerates coincidence vectors of
+the two lattices (integer components up to `max_index`, default 8) at a
+fixed relative `angle` (default 0°) and keeps the common cell with the
+fewest atoms, then the least strain. The calling layer stays exact; the
+whole mismatch goes into `other` as one uniform in-plane map, whose largest
+principal-stretch deviation is reported as `heterostack_strain` (so its
+bonds are stretched or compressed by up to that fraction). With the
+default `max_strain=0` only exactly commensurate lattices stack; different
+layers almost never are, so allow a few percent. To strain the other layer
+instead, swap the call order. Other knobs:
+
+- `offset` — in-plane shift of the top layer in fractions of its own
+  (strained) cell; the interlayer registry is your choice, not optimized.
+- `max_atoms` (default 20000) refuses runaway common cells.
+
+Both inputs must be flat layer slabs (as for `stack`); the top layer's mean
+plane is placed `interlayer` above the bottom's regardless of the heights
+each was built at, and c becomes `2 * interlayer` (…ABAB…). Bond graphs,
+anchor tags and slot provenance stay unique across both layers, and the
+three `heterostack_*` attributes survive `save`/`load` and `supercell`.
+Nothing is relaxed: strained bonds and the interlayer contacts are as
+placed, so check `min_contact()` / `validate()` and `relax()` before
+trusting the geometry. Rotated heterostacks need an angle at which the two
+lattices coincide; there is no angle search across two lattices (for one
+lattice, use `mode="twisted"`).
+
 COFs are metal-free, but AuToGraFS can also deconstruct them back into building
 units and identify their net — see [Deconstruction](deconstruction.md).
