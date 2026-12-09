@@ -1821,6 +1821,45 @@ class Autografs:
                     logger.info(f"\t[!] {0:>5} SBU available for slot {slot_type}")
         return out_dict
 
+    def add_building_unit(
+        self, fragment: Fragment, name: str | None = None, overwrite: bool = False
+    ) -> str:
+        """Add a building unit to this instance's SBU library.
+
+        Thin entry point for units made in Python (e.g.
+        ``Fragment.from_molecule`` / ``from_smiles``, see
+        ``autografs.sbu_import``): afterwards the sieve, ``build`` and
+        ``build_all`` see it exactly like a unit loaded from XYZ.
+
+        Parameters
+        ----------
+        fragment : Fragment
+            The unit; a copy is stored (renamed when ``name`` is given).
+        name : str or None, optional
+            Library key, default ``fragment.name``.
+        overwrite : bool, optional
+            Replace an existing unit of that name instead of raising.
+
+        Returns
+        -------
+        str
+            The key the unit was stored under.
+        """
+        key = fragment.name if name is None else name
+        if not key:
+            raise ValueError("a building unit needs a non-empty name")
+        if not fragment.atoms.indices_from_symbol("X"):
+            raise ValueError(f"building unit {key!r} has no X dummy atoms")
+        if key in self.sbu and not overwrite:
+            raise ValueError(
+                f"a building unit named {key!r} already exists; "
+                "pass overwrite=True to replace it"
+            )
+        unit = fragment.copy()
+        unit.name = key
+        self.sbu[key] = unit
+        return key
+
     def deconstruct(
         self,
         source: Structure | str | Path,
