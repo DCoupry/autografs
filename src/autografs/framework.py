@@ -38,9 +38,11 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     import ase
+    from pymatgen.analysis.diffraction.core import DiffractionPattern
     from pymatgen.core.structure import Molecule
 
     from autografs.elastic import ElasticProperties
+    from autografs.lammps_data import LammpsData
     from autografs.net import HelicalRun, SlotRun
     from autografs.porosity import (
         PoreSizeDistribution,
@@ -681,6 +683,8 @@ class Framework:
         path: str | Path,
         symprec: float | None = None,
         write_bonds: bool = False,
+        symmetrized_charges: bool = False,
+        charge_tolerance: float = 0.01,
     ) -> Path:
         """Write the framework to a CIF file.
 
@@ -699,6 +703,15 @@ class Framework:
             of these files see; on, it spares them re-perceiving a
             bonding we already know exactly. P1 only - the loop indexes
             sites, and a symmetrized CIF does not write them all.
+        symmetrized_charges : bool, optional
+            With ``symprec`` set and charges assigned, write
+            ``_atom_site_charge`` per asymmetric-unit site, averaged
+            over each symmetry orbit, instead of dropping the charges
+            (``autografs.exports.write_symmetrized_cif_charges``). Off
+            by default; ignored for P1, which always carries charges.
+        charge_tolerance : float, optional
+            Largest charge spread (e) inside one orbit before
+            ``symmetrized_charges`` warns, by default 0.01.
 
         Returns
         -------
@@ -721,6 +734,12 @@ class Framework:
         if charges is not None:
             if symprec is None:
                 _append_cif_charges(path, charges)
+            elif symmetrized_charges:
+                from autografs.exports import write_symmetrized_cif_charges
+
+                write_symmetrized_cif_charges(
+                    self, path, symprec, tolerance=charge_tolerance
+                )
             else:
                 logger.warning(
                     "Charges are not written to symmetrized CIFs; use "
@@ -805,6 +824,53 @@ class Framework:
         """
         return autografs.utils.networkx_to_gulp(
             self.graph, name=self.name, write_to_file=write_to_file
+        )
+
+    def write_lammps(
+        self, path: str | Path, force_field: str = "UFF4MOF"
+    ) -> LammpsData:
+        """Write a LAMMPS data file with UFF/UFF4MOF coefficients.
+
+        Delegates to ``autografs.exports.write_lammps``; the returned
+        ``LammpsData`` carries the styles an input script must declare.
+        """
+        from autografs.exports import write_lammps
+
+        return write_lammps(self, path, force_field=force_field)
+
+    def write_extxyz(self, path: str | Path) -> Path:
+        """Write extended XYZ: lattice, ``mmtype`` column, charges.
+
+        Delegates to ``autografs.exports.write_extxyz``.
+        """
+        from autografs.exports import write_extxyz
+
+        return write_extxyz(self, path)
+
+    def write_mol2(self, path: str | Path, periodic_bonds: str = "include") -> Path:
+        """Write Tripos mol2 with the bond graph, cell and periodic bonds.
+
+        Delegates to ``autografs.exports.write_mol2``.
+        """
+        from autografs.exports import write_mol2
+
+        return write_mol2(self, path, periodic_bonds=periodic_bonds)
+
+    def xrd(
+        self,
+        wavelength: str | float = "CuKa",
+        two_theta_range: tuple[float, float] | None = (0.0, 90.0),
+        **kwargs,
+    ) -> DiffractionPattern:
+        """Simulated powder XRD pattern (pymatgen ``XRDCalculator``).
+
+        Delegates to ``autografs.exports.xrd``; extra keywords
+        (``scaled``, ``symprec``, ``debye_waller_factors``) pass through.
+        """
+        from autografs.exports import xrd
+
+        return xrd(
+            self, wavelength=wavelength, two_theta_range=two_theta_range, **kwargs
         )
 
     def view(self) -> None:

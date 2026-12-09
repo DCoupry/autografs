@@ -517,6 +517,40 @@ about 0.6 s and gives 3550 m^2/g, the order of published geometric
 values. These are geometric descriptors for ranking, not a replacement
 for Zeo++-grade analysis.
 
+### More export formats
+
+`autografs.exports` adds formats for other codes; each is a thin
+`Framework` method and none changes the existing CIF/ASE/GULP/JSON output:
+
+```python
+data = mof.write_lammps("mof5.data")         # LAMMPS data file, atom_style full,
+data.styles                                   # bond/angle/... styles to declare; UFF4MOF (or force_field="UFF") coefficients
+                                              # from our own bond graph; needs [relax]
+mof.write_extxyz("mof5.extxyz")              # lattice + per-atom mmtype (+ charges as
+                                              # ASE initial_charges); ase.io.read reads it back
+mof.write_mol2("mof5.mol2")                  # Tripos mol2: bond graph, CRYSIN cell, charges
+mof.write_mol2("mof5.mol2", periodic_bonds="omit")   # for molecular viewers
+pattern = mof.xrd(wavelength="CuKa", two_theta_range=(2, 40))
+pattern.x, pattern.y, pattern.hkls           # pymatgen XRDCalculator, unchanged
+charged.write_cif("sym.cif", symprec=0.1, symmetrized_charges=True)
+```
+
+mol2 bonds carry no periodic image, so boundary-crossing bonds are made
+explicit: each is listed in the `COMMENT` record as
+`periodic_bond <bond id> <atom 1> <atom 2> <na> <nb> <nc>` (atom 2 shifted by
+that lattice translation is the partner of atom 1), and
+`periodic_bonds="omit"` drops them from the `BOND` record (bond id 0 in the
+comment) so viewers do not draw them across the cell. Coordinates are written
+in the standard orientation the six `CRYSIN` parameters imply. SYBYL atom
+types are derived from the UFF4MOF types (metals keep their element symbol).
+
+A symmetrized CIF (`symprec` set) drops charges by default, as before. With
+`symmetrized_charges=True` each asymmetric-unit row gets the mean charge of
+its crystallographic orbit (spglib `equivalent_atoms` at the same `symprec`),
+which conserves the total charge exactly; a warning is logged when the charges
+inside one orbit differ by more than `charge_tolerance` (0.01 e by default),
+because the CIF then claims a symmetry the charge distribution does not have.
+
 ## UFF4MOF relaxation
 
 `relax` optimizes the geometry and cell with the UFF4MOF force field through
