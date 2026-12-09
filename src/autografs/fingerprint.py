@@ -119,6 +119,11 @@ def from_deconstruction(
             "Rod units have no finite building block; assembly "
             "fingerprints are undefined for rod MOFs."
         )
+    if getattr(result, "layer_units", []):
+        raise ValueError(
+            "Layer units have no finite building block; assembly "
+            "fingerprints are undefined for layer structures."
+        )
     counts: Counter[str] = Counter()
     for unit in result.units:
         if unit.kind == "cap":

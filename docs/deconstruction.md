@@ -182,6 +182,35 @@ topic of its own: see **[Rod MOFs](rods.md)** for the full pipeline
 (`canonical_rod`, `RodFragment`, `build_rod`, screw detection, and net
 verification).
 
+**Layer (2-periodic) building units — opt-in, inverse side only.**
+Pillared-layer structures (an inorganic sheet joined by organic
+pillars) raise `DeconstructionError` by default, exactly as before.
+`deconstruct(source, topologies=..., allow_layers=True)` (also
+`Autografs.deconstruct(..., allow_layers=True)`) reports each sheet as
+a `LayerUnit` in `result.layer_units` instead (module
+`autografs.layer_units`): its atoms, the unit normal of its plane, an
+integer basis of its own translation lattice (the rank-2 lattice of
+bond-image mismatches, Lagrange–Gauss reduced) with its cartesian form
+and 2D cell area, its points of extension (layer atoms carrying cut
+bonds), cut vectors and internal bonds. In the quotient graph the
+layer is replaced, as a rod is, by its points of extension, joined
+*within the layer* through the layer's own bond graph: the rest of the
+sheet's heavy atoms splits into connected components, a finite one
+(a bridging oxo, a ring) collapsing to one vertex and a periodic one
+(e.g. a metal-hydroxide sheet whose points of extension are
+carboxylate carbons; flagged `periodic_interior`) entering atom by
+atom. Identification then matches on the contracted tier, where caps
+are pruned and 2-coordinated vertices (a μ-2 oxo) contract into edges.
+This is a convention, not a theorem: an interior vertex of the sheet
+with three or more connections survives contraction as a branch point
+of the net. Tested only on synthetic pillared square layers (both
+conventions identify `pcu`), not yet on a real-structure corpus.
+Layer deconstructions have no self-template blueprint
+(`topology_from_deconstruction` raises) and no assembly fingerprint.
+**Forward building of layer units is out of scope**: nothing in the
+build pipeline places a 2-periodic unit, so a layer structure can be
+analysed but not rebuilt from its LayerUnit.
+
 ## Harvesting a library from many structures
 
 `harvest` runs `deconstruct` over a batch — a directory of CIFs, a

@@ -1864,6 +1864,7 @@ class Autografs:
         self,
         source: Structure | str | Path,
         fuse_parallel_bridges: bool = False,
+        allow_layers: bool = False,
         resolve_disorder: bool = False,
     ) -> autografs.deconstruct.Deconstruction:
         """Deconstruct a structure into SBUs and identify its net.
@@ -1881,6 +1882,9 @@ class Autografs:
             pymatgen reads (CIF included).
         fuse_parallel_bridges : bool, optional
             See autografs.deconstruct.deconstruct.
+        allow_layers : bool, optional
+            Report 2-periodic (layer) units instead of raising; see
+            autografs.deconstruct.deconstruct. Off by default.
         resolve_disorder : bool, optional
             Order a partially occupied input instead of refusing it
             (autografs.disorder.resolve_disorder); off by default.
@@ -1902,6 +1906,7 @@ class Autografs:
             source,
             topologies=self.topologies,
             fuse_parallel_bridges=fuse_parallel_bridges,
+            allow_layers=allow_layers,
             resolve_disorder=resolve_disorder,
         )
 
