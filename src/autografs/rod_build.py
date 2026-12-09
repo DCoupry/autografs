@@ -1437,6 +1437,14 @@ class _RodBuild:
                 family = self.families[spec["family"]]
                 axis_hat, e1, e2 = family["axis_hat"], family["e1"], family["e2"]
                 theta_f = float(thetas[spec["family"]])
+                if self.multi_species and spec["reflect"]:
+                    # the reflected template is the mirror image about
+                    # the plane through the axis and the node, so its
+                    # rotation is mirrored too: azimuth offset d -> -d.
+                    # Without it a shared theta only fits a rod whose
+                    # frame puts its arms symmetric about azimuth 0 (the
+                    # one-species path keeps +theta, bit-for-bit).
+                    theta_f = -theta_f
                 z0_f = float(z0s[spec["family"]])
                 axis_point = spec["axis_point_frac"] @ cell_full
                 node_cart = spec["node_frac"] @ cell_full
