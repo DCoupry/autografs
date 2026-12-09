@@ -1236,17 +1236,20 @@ class _RodBuild:
         rather than strained; within the tolerance the family pins the
         mean, so no rod's continuation is off by more than half of it.
         """
-        lengths = {}
+        # keyed by species index: species are told apart by identity, and
+        # two distinct rods may well share a name
+        lengths: dict[int, float] = {}
         for a_run in runs:
             k = run_index_of[id(a_run)]
             species_rod = self.rods[self.run_species[k]]
-            lengths[species_rod.name] = self.run_repeats[k] * float(
+            lengths[self.run_species[k]] = self.run_repeats[k] * float(
                 species_rod.repeat.repeat_length
             )
         values = list(lengths.values())
         if max(values) - min(values) > MULTI_ROD_PIN_TOLERANCE:
             spans = ", ".join(
-                f"{name} {value:.3f} A" for name, value in lengths.items()
+                f"{self.rods[index].name} {value:.3f} A"
+                for index, value in lengths.items()
             )
             raise AlignmentError(
                 f"Rod species on direction {direction} of {topology.name!r} "

@@ -124,9 +124,7 @@ class TestResolveSpecies:
         from autografs.topology import Topology
 
         with pytest.raises(ValueError, match="run="):
-            build_rod_framework(
-                Topology.__new__(Topology), {}, None, run=object()
-            )
+            build_rod_framework(Topology.__new__(Topology), {}, None, run=object())
 
     def test_mapping_keys_must_be_runs(self, mofgen):
         from autografs.rod_build import build_rod_framework
@@ -179,7 +177,9 @@ class TestResolveSpecies:
         assert not _rod_fits_run(run, _Rod(4, 90.0))
         assert not _rod_fits_run(run, _Rod(3, 60.0))
         # straight runs are left to the build's own checks
-        assert _rod_fits_run(SlotRun(direction=(0, 0, 1), slots=(0,)), _Rod(1, 0.0))
+        assert _rod_fits_run(
+            SlotRun(direction=(0, 0, 1), slots=(0,), period=3.0), _Rod(1, 0.0)
+        )
 
 
 @pytest.fixture(scope="module")
@@ -308,9 +308,7 @@ class TestTwoSpeciesOnEtb:
         etb, rod, linker, plus, minus = etb_parts
         other = _variant(rod, "Mg", name="rod_mg")
         with pytest.raises(AlignmentError, match="two of the given rod runs"):
-            build_rod_framework(
-                etb, {plus + minus: rod, (plus[0],): other}, linker
-            )
+            build_rod_framework(etb, {plus + minus: rod, (plus[0],): other}, linker)
 
     def test_a_rod_whose_screw_does_not_fit_is_refused(self, etb_parts):
         from autografs.exceptions import AlignmentError
@@ -410,3 +408,122 @@ class TestWovenTwoSpecies:
         )
         assert built.symbols.count("Cu") == 8
         assert built.symbols.count("Zn") == 16
+
+
+def _cc_linker():
+    from pymatgen.core.structure import Molecule
+
+    from autografs.fragment import Fragment
+
+    return Fragment(
+        atoms=Molecule(
+            ["X", "C", "C", "X"],
+            [[-1.8, 0, 0], [-0.7, 0, 0], [0.7, 0, 0], [1.8, 0, 0]],
+            site_properties={"tags": [1, 0, 0, 2]},
+        ),
+        name="cc",
+    )
+
+
+def _pillar_and_linker(mofgen):
+    """The harvested Zn-O pillar rod and its pyrazine linker."""
+    from .test_deconstruct import _rod_pillar_structure
+
+    result = mofgen.harvest([_rod_pillar_structure(1)])
+    rod = result.rods["rod_OZn"]
+    linker = result.fragments[next(n for n, k in result.kinds.items() if k == "linker")]
+    return rod, linker
+
+
+def _same_build(a, b):
+    nodes = sorted(a.graph)
+    if nodes != sorted(b.graph):
+        return False
+    ca = np.array([a.graph.nodes[n]["coord"] for n in nodes])
+    cb = np.array([b.graph.nodes[n]["coord"] for n in nodes])
+    return (
+        np.array_equal(ca, cb)
+        and sorted(a.graph.edges) == sorted(b.graph.edges)
+        and np.array_equal(
+            np.asarray(a.graph.graph["cell"]), np.asarray(b.graph.graph["cell"])
+        )
+        and a.name == b.name
+    )
+
+
+class TestFixtureNets:
+    """Multi-species builds on the six-net test fixture, so CI exercises
+    them without the installed library. srs carries two disjoint 4_1
+    helices along c; each takes its own species."""
+
+    @pytest.fixture(scope="class")
+    def srs_parts(self, mofgen):
+        from autografs.net import helical_runs
+
+        srs = mofgen.topologies["srs"]
+        runs = [r for r in helical_runs(srs) if r.direction == (0, 0, 1)]
+        assert len(runs) == 2
+        assert not set(runs[0].slots) & set(runs[1].slots)
+        zn = _rod_for_run(srs, runs[0], 4.0, "Zn", "rod_zn", other_runs=runs)
+        cu = _variant(zn, "Cu", alpha_deg=40.0, name="rod_cu")
+        return srs, runs, zn, cu
+
+    def test_two_species_on_srs_verify_and_identify(self, mofgen, srs_parts):
+        from autografs.net import framework_quotient_edges, identify_net
+        from autografs.rod_build import build_rod_framework
+
+        srs, runs, zn, cu = srs_parts
+        built = build_rod_framework(
+            srs, {runs[0]: zn, runs[1]: cu}, _cc_linker(), verify_net=True
+        )
+        # one 4_1 rod per helix, four repeats each, on one c period
+        assert built.symbols.count("Zn") == 4
+        assert built.symbols.count("Cu") == 4
+        assert built.symbols.count("C") == 8
+        assert set(built.slots.values()) == {"rod_zn", "rod_cu", "cc"}
+        assert sorted(built.graph) == list(range(len(built)))
+        assert built.name == "srs_rod_zn+rod_cu"
+        c = np.linalg.norm(np.asarray(built.graph.graph["cell"])[2])
+        assert c == pytest.approx(4 * zn.repeat.repeat_length)
+        matches = identify_net(framework_quotient_edges(built), mofgen.topologies)
+        assert matches == ["srs"]
+
+    def test_same_named_species_are_still_checked_for_pinning(self, srs_parts):
+        # species are told apart by identity: two rods sharing a name but
+        # pinning c differently must still be refused
+        from autografs.exceptions import AlignmentError
+        from autografs.rod_build import build_rod_framework
+
+        srs, runs, zn, _cu = srs_parts
+        longer = _variant(zn, "Zn", name="rod_zn", stretch=1.2)
+        with pytest.raises(AlignmentError, match="different lengths"):
+            build_rod_framework(srs, {runs[0]: zn, runs[1]: longer}, _cc_linker())
+
+    def test_runs_sharing_a_slot_are_refused(self, mofgen):
+        # pcu's three straight runs all pass through its one node slot
+        from autografs.exceptions import AlignmentError
+        from autografs.net import axial_runs
+        from autografs.rod_build import build_rod_framework
+
+        pcu = mofgen.topologies["pcu"]
+        rod, linker = _pillar_and_linker(mofgen)
+        other = replace(rod, name="other")
+        runs = axial_runs(pcu)
+        with pytest.raises(AlignmentError, match="two of the given rod runs"):
+            build_rod_framework(pcu, {runs[0]: rod, runs[1]: other}, linker)
+
+    def test_single_species_forms_are_the_plain_call(self, mofgen):
+        from autografs.rod_build import _select_runs, build_rod_framework
+
+        pcu = mofgen.topologies["pcu"]
+        rod, linker = _pillar_and_linker(mofgen)
+        plain = build_rod_framework(pcu, rod, linker)
+        chosen = _select_runs(pcu, rod, False)
+        assert len(chosen) == 1
+        for spec in ([rod], (rod,), {chosen[0]: rod}):
+            assert _same_build(plain, build_rod_framework(pcu, spec, linker))
+
+    def test_entry_point_accepts_species(self, mofgen, srs_parts):
+        srs, runs, zn, cu = srs_parts
+        built = mofgen.build_rod(srs, {runs[0]: zn, runs[1]: cu}, _cc_linker())
+        assert built.name == "srs_rod_zn+rod_cu"
