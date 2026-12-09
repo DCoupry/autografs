@@ -23,8 +23,12 @@ What it does, in order:
    greedily by occupancy - the highest-occupancy parts are kept, the
    parts they clash with dropped, repeated. When parts tied in
    occupancy clash with each other there is no geometric way to pick
-   one consistently, and the resolver refuses. A part whose every
-   conflict was dropped is not promoted: it falls through to rule 6.
+   one consistently, and the resolver refuses. A part with *any*
+   conflict already dropped is no longer a clean alternative set and is
+   not promoted: it falls through to rule 6, and so does every contested
+   part clashing with it, transitively (so a weaker site's presence
+   never decides whether a minority part survives). Two such parts both
+   kept by rule 6 that clash are refused.
 6. **Lone partial parts** attached to the framework but with no
    alternative are kept above half occupancy, dropped below it, and
    refused at exactly one half (present or absent equally often - and
@@ -247,8 +251,10 @@ def resolve_disorder(structure: Structure) -> tuple[Structure, DisorderResolutio
     DeconstructionError
         When the disorder cannot be resolved without guessing: tied
         alternatives that clash, a substitutional site with no majority
-        species, a part that clashes with itself, or a lone partial
-        site at exactly half occupancy.
+        species, a part that clashes with itself, a lone partial site at
+        exactly half occupancy, a minority part bridging ordered sites
+        that nothing kept replaces, a partial site clashing with its own
+        periodic image, or two clashing parts both kept by majority.
     """
     n = len(structure)
     symbols, occupancy, substitutions = _site_species(structure)
@@ -379,10 +385,14 @@ def resolve_disorder(structure: Structure) -> tuple[Structure, DisorderResolutio
                 anchors[part_of[slot]].add(ordered_site)
 
     # 5. alternatives: greedy by occupancy, refusing clashing ties. A part
-    # whose every conflict already lost is no longer an alternative to
-    # anything: it falls through to the lone-part rule (6), never promoted
+    # with ANY conflict already lost is no longer a clean alternative set:
+    # it falls through to the lone-part rule (6), never promoted - and so,
+    # transitively, does every contested part clashing with a freed one
+    # (otherwise a weaker site's mere presence decides whether a minority
+    # part wins its round or is dropped as a minority)
     kept_parts: set[int] = set()
     lost: set[int] = set()
+    freed_all: set[int] = set()
     lone = {p for p in range(len(parts)) if not conflicts[p]}
     contested = {p for p in range(len(parts)) if conflicts[p]}
     while contested:
@@ -404,9 +414,15 @@ def resolve_disorder(structure: Structure) -> tuple[Structure, DisorderResolutio
         losers = {q for q in contested if conflicts[q] & tied}
         lost |= losers
         contested -= losers
-        freed = {q for q in contested if conflicts[q] <= lost}
-        lone |= freed
-        contested -= freed
+        frontier = lost | freed_all
+        while True:
+            freed = {q for q in contested if conflicts[q] & frontier}
+            if not freed:
+                break
+            freed_all |= freed
+            frontier |= freed
+            contested -= freed
+    lone |= freed_all
     for p in sorted(lost):
         for k in parts[p]:
             drop(live[k], "alternative")
@@ -425,6 +441,21 @@ def resolve_disorder(structure: Structure) -> tuple[Structure, DisorderResolutio
                 "occupied with no alternative position in reach: present "
                 "and absent are equally likely, and the disorder resolver "
                 "will not guess. Resolve the disorder first."
+            )
+
+    # parts freed from rule 5 may clash with each other: two of them both
+    # above half occupancy cannot coexist, and occupancy no longer orders
+    # them (they were set aside precisely for having no clean contest)
+    for p in sorted(kept_parts):
+        clash = conflicts[p] & kept_parts
+        if clash:
+            q = min(clash)
+            i, j = live[parts[p][0]], live[parts[q][0]]
+            raise DeconstructionError(
+                f"Partially occupied groups around sites {i} and {j} are both "
+                "above half occupancy but too close to coexist, and they are "
+                "not a clean set of alternatives: the disorder resolver will "
+                "not guess which is present. Resolve the disorder first."
             )
 
     # a minority part bridging two or more ordered sites is a piece of the
@@ -455,7 +486,11 @@ def resolve_disorder(structure: Structure) -> tuple[Structure, DisorderResolutio
 
 
 def _ordered(structure: Structure, symbols: list[str], keep: list[int]) -> Structure:
-    """The kept sites as an ordered structure, one element per site."""
+    """The kept sites as an ordered structure, one element per site.
+
+    Only species, coordinates and labels are carried over: other site
+    properties of the input (magmoms, charges, ...) are dropped.
+    """
     return Structure(
         structure.lattice,
         [symbols[i] for i in keep],

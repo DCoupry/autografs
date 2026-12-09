@@ -121,6 +121,52 @@ class TestResolver:
         with pytest.raises(DeconstructionError, match="tie"):
             resolve_disorder(_box(species, cart))
 
+    @staticmethod
+    def _chain(with_d):
+        """A 0.7 beats B 0.3; B also clashes C 0.2; C clashes D 0.1."""
+        species = ["C", "C", {"C": 0.7}, {"C": 0.3}, {"C": 0.2}]
+        cart = [
+            ANCHOR,
+            [11.9, 12.6, 10.0],
+            [11.5, 10.0, 10.0],  # A
+            [11.4, 10.6, 10.0],  # B: 0.61 from A, 0.71 from C
+            [11.5, 11.3, 10.0],  # C: 1.30 from A (no clash)
+        ]
+        if with_d:
+            species.append({"C": 0.1})
+            cart.append([11.5, 11.3, 10.8])  # D: 0.80 from C only
+        return _box(species, cart)
+
+    def test_half_lost_part_not_promoted(self):
+        """A part with one lost and one weaker conflict is not promoted.
+
+        Before the fix C (0.2) won its round against D (0.1) and came out
+        at full occupancy, while without D it was dropped as a minority:
+        a discarded 0.1 site turned a dropped site into a framework atom.
+        """
+        for with_d in (True, False):
+            ordered, report = resolve_disorder(self._chain(with_d))
+            assert report.kept_indices == [0, 1, 2]
+            reasons = {d.index: d.reason for d in report.dropped}
+            assert reasons[3] == "alternative"
+            assert reasons[4] == "minority"
+            if with_d:
+                assert reasons[5] == "minority"
+
+    def test_freed_majority_parts_clashing_refused(self):
+        """Two freed parts both above half occupancy that clash: refused."""
+        species = ["C", "C", {"C": 0.9}, {"C": 0.1}, {"C": 0.6}, {"C": 0.6}]
+        cart = [
+            ANCHOR,
+            [11.9, 12.6, 10.0],
+            [11.5, 10.0, 10.0],  # A 0.9
+            [11.4, 10.6, 10.0],  # B 0.1: clashes A and C
+            [11.5, 11.3, 10.0],  # C 0.6
+            [11.5, 11.3, 10.8],  # D 0.6: clashes C only
+        ]
+        with pytest.raises(DeconstructionError, match="above half occupancy"):
+            resolve_disorder(_box(species, cart))
+
 
 def _three_orientation_ring(occupancies):
     """Phenylene with its four CH carbons over three orientations 60 deg apart.
