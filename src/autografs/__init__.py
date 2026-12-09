@@ -84,6 +84,18 @@ __all__ = [
     "OverlapError",
     "RelaxationError",
     "Topology",
+    # additive exports: public names that were reachable only through
+    # their submodules
+    "MissingLibraryError",
+    "StackingError",
+    "TopologyExtractionError",
+    "ValidationError",
+    "BuildAssessment",
+    "Check",
+    "SlotAssessment",
+    "ValidationReport",
+    "RodFragment",
+    "RodRepeat",
 ]
 
 import logging
@@ -98,14 +110,25 @@ from autografs.exceptions import (
     AlignmentError,
     AutografsError,
     DeconstructionError,
+    MissingLibraryError,
     NetMismatchError,
     OverlapError,
     RelaxationError,
+    StackingError,
+    TopologyExtractionError,
+    ValidationError,
 )
 from autografs.fragment import Fragment
 from autografs.framework import Framework
 from autografs.harvest import HarvestResult
+from autografs.rods import RodFragment, RodRepeat
 from autografs.topology import Topology
+from autografs.validation import (
+    BuildAssessment,
+    Check,
+    SlotAssessment,
+    ValidationReport,
+)
 
 # Add NullHandler to prevent "No handler found" warnings
 # Applications should configure their own logging
