@@ -139,6 +139,42 @@ carboxylate carbons become one PoE, which is how O'Keeffe counts
 them); `result.poe_merged` records that the fallback answered. The
 fallback never moves a structure the primary convention answers.
 
+**Disordered input.** A structure with partially occupied sites is
+refused by default (`DeconstructionError`). `deconstruct(...,
+resolve_disorder=True)` (also on `Autografs.deconstruct`) orders it
+first with `autografs.disorder.resolve_disorder`, from occupancy and
+geometry alone (pymatgen does not carry CIF disorder-group tags): a
+substitutional site takes its majority element; a partial site too close
+to a fully occupied one is dropped; the remaining partial sites group
+into *parts* (bonded sites of equal occupancy — one refined orientation
+of a linker); a part with no bond to any fully occupied site is
+partially occupied solvent and dropped; parts that clash are resolved
+to the highest-occupancy alternative (the common two-orientation ring
+flip); a lone attached part is kept above half occupancy and dropped
+below (a part with any rival already lost to a higher-occupancy one —
+and, transitively, every part clashing with it — is treated as lone,
+never promoted). Whatever it cannot settle without
+guessing — alternatives tied in occupancy that clash, two such lone
+parts both above half occupancy that clash, a mixed site with
+no majority, a part that clashes with itself (e.g. 0.5/0.5 orientations
+bonded into one group), a lone half-occupied part, a minority part that
+bridges two or more ordered sites with no kept part bridging the same
+sites (alternatives too far apart to clash, such as three ring
+orientations 60° apart), a partial site clashing with its own periodic
+image — raises `DeconstructionError`.
+`result.disorder` (a `DisorderResolution`, None for ordered input)
+records every dropped site with its reason (`clash`, `alternative`,
+`solvent`, `minority`) and every substitution. Note that a pendant group
+disordered over several non-clashing positions below half occupancy
+(e.g. –NH2 at 0.25 on each of four ring carbons, IRMOF-3 / UiO-66-NH2
+style) has no clashing alternative, so every position is dropped as
+`minority` and the linker comes out unfunctionalised — check
+`result.disorder` for such drops. The thresholds
+(`CLASH_FACTOR`, `H_H_CLASH`, `BOND_SLACK`, `OCCUPANCY_TOLERANCE`) are
+module constants; they are tested on synthetic and constructed
+(disordered MOF-5) structures, not calibrated on an experimental
+corpus.
+
 Rods get a canonical, screw-aware identity and a buildable form, and
 they can be **built forward again** — for straight and helical rods
 alike, including general (non-180°) screws such as MOF-74's. That is a

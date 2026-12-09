@@ -1821,11 +1821,51 @@ class Autografs:
                     logger.info(f"\t[!] {0:>5} SBU available for slot {slot_type}")
         return out_dict
 
+    def add_building_unit(
+        self, fragment: Fragment, name: str | None = None, overwrite: bool = False
+    ) -> str:
+        """Add a building unit to this instance's SBU library.
+
+        Thin entry point for units made in Python (e.g.
+        ``Fragment.from_molecule`` / ``from_smiles``, see
+        ``autografs.sbu_import``): afterwards the sieve, ``build`` and
+        ``build_all`` see it exactly like a unit loaded from XYZ.
+
+        Parameters
+        ----------
+        fragment : Fragment
+            The unit; a copy is stored (renamed when ``name`` is given).
+        name : str or None, optional
+            Library key, default ``fragment.name``.
+        overwrite : bool, optional
+            Replace an existing unit of that name instead of raising.
+
+        Returns
+        -------
+        str
+            The key the unit was stored under.
+        """
+        key = fragment.name if name is None else name
+        if not key:
+            raise ValueError("a building unit needs a non-empty name")
+        if not fragment.atoms.indices_from_symbol("X"):
+            raise ValueError(f"building unit {key!r} has no X dummy atoms")
+        if key in self.sbu and not overwrite:
+            raise ValueError(
+                f"a building unit named {key!r} already exists; "
+                "pass overwrite=True to replace it"
+            )
+        unit = fragment.copy()
+        unit.name = key
+        self.sbu[key] = unit
+        return key
+
     def deconstruct(
         self,
         source: Structure | str | Path,
         fuse_parallel_bridges: bool = False,
         allow_layers: bool = False,
+        resolve_disorder: bool = False,
     ) -> autografs.deconstruct.Deconstruction:
         """Deconstruct a structure into SBUs and identify its net.
 
@@ -1845,6 +1885,9 @@ class Autografs:
         allow_layers : bool, optional
             Report 2-periodic (layer) units instead of raising; see
             autografs.deconstruct.deconstruct. Off by default.
+        resolve_disorder : bool, optional
+            Order a partially occupied input instead of refusing it
+            (autografs.disorder.resolve_disorder); off by default.
 
         Returns
         -------
@@ -1864,6 +1907,7 @@ class Autografs:
             topologies=self.topologies,
             fuse_parallel_bridges=fuse_parallel_bridges,
             allow_layers=allow_layers,
+            resolve_disorder=resolve_disorder,
         )
 
     def harvest(
@@ -1901,7 +1945,7 @@ class Autografs:
     def build_rod(
         self,
         topology: Topology,
-        rod: autografs.rods.RodFragment,
+        rod: autografs.rod_build.RodSpec,
         linkers: Fragment | str | dict[Fragment | int, Fragment | str | None],
         max_rmsd: float = autografs.rod_build.DEFAULT_MAX_RMSD,
         min_distance: float | None = 1.0,
@@ -1923,8 +1967,11 @@ class Autografs:
             The blueprint; must have a slot run matching the rod — a
             straight axial one (e.g. ``pcu``) for a screwless rod, a
             helical one (e.g. ``etb``) for a screw.
-        rod : RodFragment
-            A harvested rod fragment.
+        rod : RodFragment, list or dict
+            A harvested rod fragment, or several rod species: a list
+            (each takes the helical runs its screw fits) or a
+            ``{run | (run, ...): rod}`` mapping. See
+            :func:`autografs.rod_build.build_rod_framework`.
         linkers : Fragment or str or dict
             The SBUs filling the non-run slots: one linker (library SBU
             name or Fragment) for all of them, or a mapping keyed by

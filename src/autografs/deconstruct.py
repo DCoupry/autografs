@@ -69,6 +69,8 @@ from pymatgen.analysis.graphs import StructureGraph
 from pymatgen.analysis.local_env import EconNN
 from pymatgen.core.structure import Molecule, Structure
 
+from autografs.disorder import DisorderResolution
+from autografs.disorder import resolve_disorder as _resolve_disorder
 from autografs.exceptions import AutografsError, DeconstructionError
 from autografs.fragment import Fragment
 from autografs.layer_units import LayerUnit, layer_lattice, layer_quotient_maps
@@ -324,6 +326,10 @@ class Deconstruction:
         ``quotient_edges`` each layer is replaced by its points of
         extension joined through its own bond graph (see
         autografs.layer_units).
+    disorder : DisorderResolution or None
+        What the opt-in disorder resolver dropped and substituted
+        (``deconstruct(..., resolve_disorder=True)`` on a partially
+        occupied input); None when the input was ordered.
     """
 
     structure: Structure
@@ -340,6 +346,7 @@ class Deconstruction:
     fused_bridges: int = 0
     blueprint: BlueprintRecipe | None = None
     layer_units: list[LayerUnit] = field(default_factory=list)
+    disorder: DisorderResolution | None = None
 
     @property
     def is_catenated(self) -> bool:
@@ -592,8 +599,9 @@ def _node_atoms(structure: Structure, bonds: networkx.MultiGraph) -> set[int]:
     if not node_atoms:
         raise DeconstructionError(
             "No metal atoms found: metal-oxo deconstruction needs at "
-            "least one metal. Metal-free frameworks (COFs) require "
-            "branch-point analysis and are not supported yet."
+            "least one metal. Metal-free frameworks (COFs) take the "
+            "branch-point path, which deconstruct() "
+            "selects automatically when no metal is present."
         )
     # inorganic coordination sphere
     for i in bonds.nodes:
@@ -808,24 +816,36 @@ def _rod_generator(mismatches: list[np.ndarray]) -> np.ndarray:
     return math.gcd(*factors) * direction
 
 
-def _load_structure(source: Structure | str | Path) -> Structure:
-    """Parse and sanity-check the input structure."""
+def _load_structure(
+    source: Structure | str | Path, resolve_disorder: bool = False
+) -> tuple[Structure, DisorderResolution | None]:
+    """Parse and sanity-check the input structure.
+
+    With ``resolve_disorder`` a partially occupied structure is ordered
+    by ``autografs.disorder.resolve_disorder`` and its record returned;
+    the record is None when the input was already ordered.
+    """
     if isinstance(source, (str, Path)):
         structure = Structure.from_file(str(source))
     else:
         structure = source.copy()
+    disorder: DisorderResolution | None = None
     if not structure.is_ordered:
-        raise DeconstructionError(
-            "The structure has partially occupied sites; deconstruction "
-            "needs an ordered structure. Resolve the disorder first."
-        )
+        if not resolve_disorder:
+            raise DeconstructionError(
+                "The structure has partially occupied sites; deconstruction "
+                "needs an ordered structure. Resolve the disorder first "
+                "(or pass resolve_disorder=True)."
+            )
+        structure, disorder = _resolve_disorder(structure)
+        logger.info(f"\t[x] disorder resolved: {disorder!r}.")
     structure.remove_oxidation_states()
     if "X" in {site.specie.symbol for site in structure}:
         raise DeconstructionError(
             "The structure contains dummy atoms ('X'); deconstruction "
             "expects a real crystal structure."
         )
-    return structure
+    return structure, disorder
 
 
 def _remove_guests(
@@ -1397,6 +1417,7 @@ def deconstruct(
     fuse_parallel_bridges: bool = False,
     filter_rod_nets: bool = True,
     allow_layers: bool = False,
+    resolve_disorder: bool = False,
 ) -> Deconstruction:
     """Deconstruct a periodic structure into SBUs and its net.
 
@@ -1431,6 +1452,13 @@ def deconstruct(
         autografs.layer_units) instead of raising. Off by default, so
         a layer raises DeconstructionError exactly as before. Inverse
         side only: layer units cannot be built forward.
+    resolve_disorder : bool, optional
+        Order a partially occupied input with
+        ``autografs.disorder.resolve_disorder`` instead of refusing it:
+        alternatives resolved to the highest-occupancy one, partially
+        occupied solvent dropped, ties refused. What was dropped is
+        recorded in ``Deconstruction.disorder``. Off by default (a
+        disordered input raises DeconstructionError).
 
     Returns
     -------
@@ -1452,7 +1480,7 @@ def deconstruct(
     >>> result.net_candidates
     ['pcu']
     """
-    structure = _load_structure(source)
+    structure, disorder = _load_structure(source, resolve_disorder)
     structure, bonds, periodic_components, guest_formulas = _remove_guests(structure)
     # every remaining component is a periodic subframework; more than
     # one means interpenetration, each identified independently below
@@ -1788,4 +1816,5 @@ def deconstruct(
         fused_bridges=fused_bridges,
         blueprint=blueprint_recipe,
         layer_units=layers,
+        disorder=disorder,
     )

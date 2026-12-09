@@ -165,6 +165,18 @@ class TestMetalPointsOfExtension:
         result = mofgen.deconstruct(_metal_poe_pillared_layer(), allow_layers=True)
         assert result.net_candidates == ["pcu"]
 
+    def test_combines_with_disorder_resolver(self, topologies):
+        # an ordered input passes through the resolver untouched
+        result = deconstruct(
+            _metal_poe_pillared_layer(),
+            topologies=topologies,
+            allow_layers=True,
+            resolve_disorder=True,
+        )
+        assert result.disorder is None
+        assert len(result.layer_units) == 1
+        assert result.net_candidates == ["pcu"]
+
 
 class TestPeriodicInterior:
     def test_carboxylate_points_of_extension(self, topologies):
