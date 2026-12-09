@@ -77,7 +77,9 @@ def _reject_rod(framework: Framework, operation: str) -> None:
     machinery these edits rely on does not apply. Removing "one SBU"
     from an infinite rod also leaves dangling rod ends with no cap
     chemistry (rod pitfall 16), so the operation is refused rather
-    than guessed.
+    than guessed. Used by defects/rotate/flip; functionalize instead
+    refuses per atom (``_rod_lateral_refusal``), since replacing a
+    terminal atom of a lateral linker needs no tags.
     """
     if framework.graph.graph.get("rod_build"):
         raise ValueError(
@@ -86,6 +88,34 @@ def _reject_rod(framework: Framework, operation: str) -> None:
             "no finite SBU to remove or reorient. Edit the linkers of the "
             "source structure instead, or rebuild."
         )
+
+
+def _rod_lateral_refusal(framework: Framework, site: int) -> str | None:
+    """Why ``site`` of a rod framework cannot be functionalized, or None.
+
+    Functionalization is the one tag-free edit: it replaces a terminal
+    atom in place, so it is well defined on a rod framework's finite
+    LATERAL linkers. It stays refused on rod atoms (the rod is an
+    infinite unit with no finite SBU to decorate, and its repeats are
+    copies of one template) and on any atom whose only bond crosses
+    into another slot - rod frameworks carry no anchor tags, so that
+    explicit inter-unit edge is how a connection point is recognized.
+    """
+    from autografs.rod_fingerprint import rod_names
+
+    graph = framework.graph
+    data = graph.nodes[site]
+    if data.get("sbu") in rod_names(framework):
+        return (
+            f"Atom {site} belongs to the rod; functionalize is not defined for "
+            "rod atoms of a rod framework, only for its lateral linkers."
+        )
+    if any(graph.nodes[n].get("slot") != data.get("slot") for n in graph[site]):
+        return (
+            f"Atom {site} is a connection point of the rod framework (it bonds "
+            "another unit); replacing it would break inter-unit bonding."
+        )
+    return None
 
 
 def _copy_graph(graph: networkx.Graph) -> networkx.Graph:
@@ -583,6 +613,7 @@ def functionalizable_sites(
     See Framework.functionalizable_sites for the user-facing docs.
     """
     graph = framework.graph
+    is_rod = framework.is_rod
     sites = []
     for node, data in graph.nodes(data=True):
         if data["symbol"] != symbol:
@@ -597,6 +628,8 @@ def functionalizable_sites(
         order = graph.edges[node, neighbors[0]].get("bond_order", 1.0)
         if order > _SINGLE_BOND_MAX_ORDER:
             continue
+        if is_rod and _rod_lateral_refusal(framework, node) is not None:
+            continue  # rod atoms and rod-framework connection points
         sites.append(node)
     return sorted(sites)
 
@@ -640,11 +673,19 @@ def functionalize(
 
     See Framework.functionalize for the user-facing documentation.
     """
-    _reject_rod(framework, "functionalize")
     _require_provenance(framework)
     indices = [index] if isinstance(index, int) else sorted(set(index))
     if not indices:
         raise ValueError("No site indices given.")
+    if framework.is_rod:
+        # rod frameworks: lateral linker atoms only (see
+        # _rod_lateral_refusal); checked up front, before any grafting
+        for site in indices:
+            if site not in framework.graph:
+                raise ValueError(f"No atom with index {site}.")
+            reason = _rod_lateral_refusal(framework, site)
+            if reason is not None:
+                raise ValueError(reason)
     group, dummy, head = _load_functional_group(functional_group)
     group_coords = np.asarray(group.cart_coords)
     real_indices = [i for i in range(len(group)) if i != dummy]

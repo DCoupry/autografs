@@ -500,11 +500,44 @@ last closing on the first across the run's generator.
 `Framework.is_rod` flags a rod build. Because rods carry explicit
 inter-unit bonds and no anchor tags — and because "removing one SBU" from
 an infinite rod would leave dangling chain ends with no cap chemistry —
-the tag/anchor-based edits (`defects`, `rotate`, `flip`,
-`functionalize`) refuse rod frameworks with a clear error. `supercell`
-still works (it extends the rod and stays marked as a rod). To decorate a
-rod MOF, edit the linkers of the source structure and rebuild. See
+the tag/anchor-based edits (`defects`, `rotate`, `flip`) refuse rod
+frameworks with a clear error. `supercell` still works (it extends the
+rod and stays marked as a rod). `functionalize` works on the finite
+lateral linkers only — rod atoms and connection points are refused; to
+decorate the rod itself, edit the source structure and rebuild. See
 [Editing](editing.md).
+
+## Assembly fingerprints for rod MOFs
+
+`autografs.fingerprint` has no finite block multiset for a rod MOF and
+refuses one. `autografs.rod_fingerprint` is its rod-aware counterpart: a
+`RodAssemblyFingerprint` is (nets, rods, lateral blocks, fold), where a
+rod's identity is its canonical `RodRepeat` matched with exactly
+`RodRepeat.matches` (signed screw included, so enantiomeric helices
+differ), counted in **chemical repeats per cell**, and rods + blocks
+share one gcd reduction so supercells fingerprint identically. As for
+finite fingerprints, names mean something only inside one vocabulary — a
+harvest's `rods` and `fragments`:
+
+```python
+from autografs import rod_fingerprint
+
+harvest = mofgen.harvest(["rod-mof.cif"])
+experimental = rod_fingerprint.from_deconstruction(
+    mofgen.deconstruct("rod-mof.cif"),
+    rods=harvest.rods, library=harvest.fragments)
+built = mofgen.build_rod(topology, harvest.rods["rod_OZn"], linker)
+experimental == rod_fingerprint.from_framework(built)   # True when realised
+```
+
+`from_framework` counts each rod-repeat slot as one chemical repeat (it
+reads the rod name from slot 0, where `build_rod` puts the first rod
+repeat) and takes the net from the `<topology>_<rod>` name; pass `nets=`
+for renamed frameworks. Rods absent from the vocabulary appear as
+`unmatched:rod_<formula>`. The finite `AssemblyFingerprint` is unchanged
+and never equals a rod fingerprint. Tested on the synthetic Zn–O pillar
+(deconstruction ↔ build ↔ re-deconstruction, 1× and 2× cells) and on
+hand-built 4_1 helices of both hands; not yet measured on a corpus.
 
 ## Scope & limitations
 
