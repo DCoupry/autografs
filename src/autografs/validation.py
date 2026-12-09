@@ -40,6 +40,8 @@ import networkx
 import numpy as np
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from autografs.framework import Framework
 
 __all__ = [
@@ -332,38 +334,61 @@ def edge_scales(topology, mappings: dict) -> np.ndarray:
         One required scale per paired edge; empty when the blueprint
         has no shared tags among the mapped slots.
     """
-    from autografs.alignment import match_directions
-
     per_slot: dict[int, tuple[list[int], np.ndarray, np.ndarray]] = {}
     for slot_index, sbu in mappings.items():
-        if sbu is None:
-            continue
-        slot = topology.slots[slot_index]
-        dummy_idx = [i for i, s in enumerate(slot.atoms) if s.specie.symbol == "X"]
-        if not dummy_idx:
-            continue
-        tags = [int(slot.atoms[i].properties["tags"]) for i in dummy_idx]
-        slot_dummies = np.asarray(slot.atoms.cart_coords)[dummy_idx]
-        slot_arms = slot_dummies - slot_dummies.mean(axis=0)
-        slot_len = np.linalg.norm(slot_arms, axis=1)
+        lengths = slot_edge_lengths(topology, slot_index, sbu)
+        if lengths is not None:
+            per_slot[slot_index] = lengths
+    return scales_from_slot_lengths(per_slot.values())
 
-        sbu_idx = [i for i, s in enumerate(sbu.atoms) if s.specie.symbol == "X"]
-        if len(sbu_idx) != len(dummy_idx):
-            continue
-        sbu_dummies = np.asarray(sbu.atoms.cart_coords)[sbu_idx]
-        sbu_arms = sbu_dummies - sbu_dummies.mean(axis=0)
-        sbu_len = np.linalg.norm(sbu_arms, axis=1)
-        if len(slot_len) > 2:
-            # which SBU arm serves which slot arm; for 1-2 arms the
-            # assignment is immaterial (both are the same length)
-            units_slot = slot_arms / np.maximum(slot_len[:, None], 1e-12)
-            units_sbu = sbu_arms / np.maximum(sbu_len[:, None], 1e-12)
-            _, permutation, _ = match_directions(units_slot, units_sbu)
-            sbu_len = sbu_len[permutation]
-        per_slot[slot_index] = (tags, slot_len, sbu_len)
 
+def slot_edge_lengths(
+    topology, slot_index: int, sbu
+) -> tuple[list[int], np.ndarray, np.ndarray] | None:
+    """One slot's contribution to ``edge_scales``.
+
+    Returns the slot's dummy tags, its own arm lengths and the SBU's arm
+    lengths matched to them (Hungarian on arm directions for more than
+    two arms), or None when the slot is empty, has no dummies, or the
+    SBU's connection count differs. Split out of ``edge_scales`` so an
+    enumeration can compute it once per (slot, SBU) and reuse it across
+    every combination that places that SBU there.
+    """
+    from autografs.alignment import match_directions
+
+    if sbu is None:
+        return None
+    slot = topology.slots[slot_index]
+    dummy_idx = [i for i, s in enumerate(slot.atoms) if s.specie.symbol == "X"]
+    if not dummy_idx:
+        return None
+    tags = [int(slot.atoms[i].properties["tags"]) for i in dummy_idx]
+    slot_dummies = np.asarray(slot.atoms.cart_coords)[dummy_idx]
+    slot_arms = slot_dummies - slot_dummies.mean(axis=0)
+    slot_len = np.linalg.norm(slot_arms, axis=1)
+
+    sbu_idx = [i for i, s in enumerate(sbu.atoms) if s.specie.symbol == "X"]
+    if len(sbu_idx) != len(dummy_idx):
+        return None
+    sbu_dummies = np.asarray(sbu.atoms.cart_coords)[sbu_idx]
+    sbu_arms = sbu_dummies - sbu_dummies.mean(axis=0)
+    sbu_len = np.linalg.norm(sbu_arms, axis=1)
+    if len(slot_len) > 2:
+        # which SBU arm serves which slot arm; for 1-2 arms the
+        # assignment is immaterial (both are the same length)
+        units_slot = slot_arms / np.maximum(slot_len[:, None], 1e-12)
+        units_sbu = sbu_arms / np.maximum(sbu_len[:, None], 1e-12)
+        _, permutation, _ = match_directions(units_slot, units_sbu)
+        sbu_len = sbu_len[permutation]
+    return tags, slot_len, sbu_len
+
+
+def scales_from_slot_lengths(
+    per_slot: Iterable[tuple[list[int], np.ndarray, np.ndarray]],
+) -> np.ndarray:
+    """Per-edge required scales from ``slot_edge_lengths`` results."""
     by_tag: dict[int, list[tuple[float, float]]] = {}
-    for tags, slot_len, sbu_len in per_slot.values():
+    for tags, slot_len, sbu_len in per_slot:
         for position, tag in enumerate(tags):
             by_tag.setdefault(tag, []).append(
                 (float(slot_len[position]), float(sbu_len[position]))

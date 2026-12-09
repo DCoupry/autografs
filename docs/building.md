@@ -392,6 +392,39 @@ and the same directory skips them, reloading their outcomes instead of
 rebuilding — an interrupted enumeration resumes where it stopped. The ledger
 records outcomes, not settings, so rerun with the same gates and seed.
 
+`build_all` also forwards `build()`'s other options to every build, serial or
+in worker processes, with the same meaning and defaults: `strict`, `relieve`,
+`bond_tolerance`, `relax_embedding`, `bond_target_scale` and `verify_net`.
+Rejections by the `strict` and `verify_net` gates count as failures like the
+others. Any of these set to a non-default value becomes part of each
+checkpoint entry's key, so a `strict=True` rerun never restores a non-strict
+outcome; a run with every option at its default keeps the keys it always had.
+
+To spend an enumeration on the best-proportioned combinations first, pass
+`rank_by_spread=True`: each topology's combinations are ordered by their
+predicted edge-scale spread (`validation.scale_spread`, the steric-balance
+measure `suggest_mappings` optimizes; 1.0 means one cell scale suits every
+edge). `keep_best=k` (which implies ranking) builds only the `k` lowest-spread
+combinations per topology:
+
+```python
+frameworks = mofgen.build_all(
+    topology_subset=["pcu", "dia"],
+    keep_best=5,      # per topology, the 5 most evenly proportioned
+    strict=True,      # and refuse what does not close or overlaps
+)
+```
+
+Both act on the combinations that would be enumerated anyway, i.e. after
+`max_per_topology` sampling, which consumes the seeded generator exactly as
+an unranked run does; to prune the full product, leave the cap off. The
+spread is computed from the blueprint and units alone (no build), with the
+per-(slot, SBU) part cached across combinations. It is a packing *proxy*, not
+a measured quality order: the lowest-spread combination is not guaranteed to
+be the best structure, and pruning by it has not been validated against
+realized outcomes on a corpus — treat `keep_best` as a cost control and
+confirm with `strict=True` or `Framework.validate()`. Both are off by default.
+
 ## Working with the result
 
 `build` returns a `Framework`:
