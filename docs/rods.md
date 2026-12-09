@@ -500,11 +500,72 @@ last closing on the first across the run's generator.
 `Framework.is_rod` flags a rod build. Because rods carry explicit
 inter-unit bonds and no anchor tags — and because "removing one SBU" from
 an infinite rod would leave dangling chain ends with no cap chemistry —
-the tag/anchor-based edits (`defects`, `rotate`, `flip`,
-`functionalize`) refuse rod frameworks with a clear error. `supercell`
-still works (it extends the rod and stays marked as a rod). To decorate a
-rod MOF, edit the linkers of the source structure and rebuild. See
+the tag/anchor-based edits (`defects`, `rotate`, `flip`) refuse rod
+frameworks with a clear error. `supercell` still works (it extends the
+rod and stays marked as a rod). `functionalize` works on the finite
+lateral linkers only — rod atoms and connection points are refused; to
+decorate the rod itself, edit the source structure and rebuild. See
 [Editing](editing.md).
+
+## Assembly fingerprints for rod MOFs
+
+`autografs.fingerprint` has no finite block multiset for a rod MOF and
+refuses one. `autografs.rod_fingerprint` is its rod-aware counterpart: a
+`RodAssemblyFingerprint` is (nets, rods, lateral blocks, fold), where a
+rod's identity is its canonical `RodRepeat` matched with exactly
+`RodRepeat.matches` (signed screw included, so enantiomeric helices
+differ), counted in **chemical repeats per cell**, and rods + blocks
+share one gcd reduction so supercells fingerprint identically. As for
+finite fingerprints, names mean something only inside one vocabulary — a
+harvest's `rods` and `fragments`:
+
+```python
+from autografs import rod_fingerprint
+
+harvest = mofgen.harvest(["rod-mof.cif"])
+experimental = rod_fingerprint.from_deconstruction(
+    mofgen.deconstruct("rod-mof.cif"),
+    rods=harvest.rods, library=harvest.fragments)
+built = mofgen.build_rod(topology, harvest.rods["rod_OZn"], linker)
+experimental == rod_fingerprint.from_framework(built, rods=harvest.rods)
+```
+
+`from_framework` counts each rod-repeat slot as one chemical repeat (it
+reads the rod name from slot 0, where `build_rod` puts the first rod
+repeat) and takes the net from the `<topology>_<rod>` name; pass `nets=`
+for renamed frameworks. Rods absent from the vocabulary appear as
+`unmatched:rod_<formula>`. The finite `AssemblyFingerprint` is unchanged
+and never equals a rod fingerprint. Tested on the synthetic Zn–O pillar
+(deconstruction ↔ build ↔ re-deconstruction, 1× and 2× cells) and on
+hand-built 4_1 helices of both hands; not yet measured on a corpus.
+
+**Both hands in one build.** On a centrosymmetric multi-rod net (`etb`,
+`etb-e` — the MOF-74 class) `build_rod` places the *reflected* template
+on the opposite-handed runs but records the library rod's name on every
+repeat, so the name alone would report a racemic build as one rod.
+`rod_fingerprint.rod_handedness(framework)` measures each repeat's helix
+sense from the geometry instead (+1/−1, 0 for a straight rod or a
+half-turn screw), and `from_framework(..., rods=harvest.rods)` renames the
+mirrored repeats to the vocabulary entry matching
+`mirrored_repeat(rod)` — or `unmatched:<base>` when the vocabulary holds
+one hand only, as `from_deconstruction` would. Without `rods=`, a
+two-handed build is split into `<name>(+)` / `<name>(-)` (which hand is
+the library rod is not recorded); pass the vocabulary when comparing
+against a deconstruction. Checked on the synthetic `etb` build (three
+rods of each hand) and hand-made two-helix frameworks; supercells keep
+the split. When the lateral slots are emptied (`linkers=None`) the rods
+bond to each other directly, so a repeat has more than two rod
+neighbours; its own chain is then the neighbour pair related to it by
+one proper rigid motion (the screw), and the sense is read from that
+motion — on the synthetic `etb` build with empty laterals the per-repeat
+hands equal the linker build's. A repeat whose chain cannot be resolved
+is reported as `None` (unresolved, distinct from achiral 0), and
+`from_framework` raises rather than guess its hand when the rod is chiral
+or no vocabulary says it is not.
+
+The framework fingerprint reads build provenance, so a functionalized
+framework fingerprints the same as the one it was made from (as for
+finite frameworks): decoration does not change the assembly.
 
 ## Scope & limitations
 

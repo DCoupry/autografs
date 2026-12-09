@@ -116,10 +116,25 @@ with `assign_charges()`).
 
 Frameworks built with `build_rod` (`Framework.is_rod`) hold their
 inter-unit bonds as explicit edges and carry no anchor tags, so the
-tag/anchor-based edits — `defects`, `rotate`, `flip`, `functionalize`,
-`substitute`, `exchange_metal` — refuse them with a clear error (removing "one SBU" from an infinite
-rod would leave dangling rod ends with no cap chemistry). `supercell`
-still works: it extends the rod, and the result stays marked as a rod
-framework. To decorate a rod MOF, edit the linkers of the source
-structure and rebuild. See [Rod MOFs](rods.md) for building rods in the
-first place.
+tag/anchor-based edits — `defects`, `rotate`, `flip`, `substitute`,
+`exchange_metal` — refuse them with a clear error (removing "one SBU" from an infinite rod would leave
+dangling rod ends with no cap chemistry). `supercell` still works: it
+extends the rod, and the result stays marked as a rod framework. See
+[Rod MOFs](rods.md) for building rods in the first place.
+
+`functionalize` needs no tags, so it works on the finite **lateral
+linkers** of a rod framework: `functionalizable_sites()` lists only
+their terminal atoms, and grafting refuses (before changing anything)
+any rod atom and any atom whose bond crosses into another unit — with no
+anchor tags, that explicit inter-unit edge is how a connection point is
+recognised. The result keeps the `rod_build` / `rod_empty_slots` markers
+and the per-atom provenance (grafted atoms join their linker's slot), so
+the editing guards and `rod_fingerprint.from_framework` still apply.
+Decorating the rod itself still means editing the source structure and
+rebuilding.
+
+```python
+rod_mof = mofgen.build_rod(topology, rod, linker)
+sites = rod_mof.functionalizable_sites()     # lateral-linker H atoms only
+tagged = rod_mof.functionalize(sites[0], "methyl")
+```
