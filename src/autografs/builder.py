@@ -1864,6 +1864,7 @@ class Autografs:
         self,
         source: Structure | str | Path,
         fuse_parallel_bridges: bool = False,
+        resolve_disorder: bool = False,
     ) -> autografs.deconstruct.Deconstruction:
         """Deconstruct a structure into SBUs and identify its net.
 
@@ -1878,6 +1879,11 @@ class Autografs:
         source : Structure or str or Path
             A pymatgen Structure, or the path of any structure file
             pymatgen reads (CIF included).
+        fuse_parallel_bridges : bool, optional
+            See autografs.deconstruct.deconstruct.
+        resolve_disorder : bool, optional
+            Order a partially occupied input instead of refusing it
+            (autografs.disorder.resolve_disorder); off by default.
 
         Returns
         -------
@@ -1896,6 +1902,7 @@ class Autografs:
             source,
             topologies=self.topologies,
             fuse_parallel_bridges=fuse_parallel_bridges,
+            resolve_disorder=resolve_disorder,
         )
 
     def harvest(
