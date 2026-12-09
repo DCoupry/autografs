@@ -251,6 +251,11 @@ def topology_from_deconstruction(
         structures) or a unit exceeds the library's connectivity range.
     """
     recipe = result.blueprint
+    if getattr(result, "layer_units", []):
+        raise TopologyExtractionError(
+            "Layer (2-periodic) units have no self-template blueprint: "
+            "forward building of layers is not supported."
+        )
     if recipe is None or result.rod_units:
         raise TopologyExtractionError(
             "Rod-containing deconstructions need a slot-run blueprint "
@@ -381,6 +386,10 @@ def rod_topology_from_deconstruction(result: Deconstruction, name: str = "self-r
     recipe = result.blueprint
     if recipe is None or not recipe.rod_poe:
         raise TopologyExtractionError("No rod recipe on this deconstruction.")
+    if getattr(result, "layer_units", []):
+        raise TopologyExtractionError(
+            "Rod self-templates cannot carry layer (2-periodic) units."
+        )
     if len(result.rod_units) != 1 or result.n_periodic_components != 1:
         raise TopologyExtractionError(
             "Rod self-templates currently take exactly one rod and one "
