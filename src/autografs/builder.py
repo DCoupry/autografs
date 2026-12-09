@@ -1933,7 +1933,7 @@ class Autografs:
     def build_rod(
         self,
         topology: Topology,
-        rod: autografs.rods.RodFragment,
+        rod: autografs.rod_build.RodSpec,
         linkers: Fragment | str | dict[Fragment | int, Fragment | str | None],
         max_rmsd: float = autografs.rod_build.DEFAULT_MAX_RMSD,
         min_distance: float | None = 1.0,
@@ -1955,8 +1955,11 @@ class Autografs:
             The blueprint; must have a slot run matching the rod — a
             straight axial one (e.g. ``pcu``) for a screwless rod, a
             helical one (e.g. ``etb``) for a screw.
-        rod : RodFragment
-            A harvested rod fragment.
+        rod : RodFragment, list or dict
+            A harvested rod fragment, or several rod species: a list
+            (each takes the helical runs its screw fits) or a
+            ``{run | (run, ...): rod}`` mapping. See
+            :func:`autografs.rod_build.build_rod_framework`.
         linkers : Fragment or str or dict
             The SBUs filling the non-run slots: one linker (library SBU
             name or Fragment) for all of them, or a mapping keyed by
