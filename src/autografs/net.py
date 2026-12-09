@@ -676,24 +676,31 @@ class NetMatches(list):
     contraction-blind fallback matched (the underlying net, however
     its edges are subdivided), None when nothing matched. List
     operations (slicing, concatenation) return plain lists and drop
-    the attribute.
+    the attribute. ``undecided`` lists signature matches that
+    ``identify_net(..., exact=True)`` could neither confirm nor refute
+    (an unstable net, see autografs.net_exact); it is always empty
+    without ``exact``.
     """
 
     tier: Literal["exact", "contracted"] | None
+    undecided: list[str]
 
     def __init__(
         self,
         names: Iterable[str] = (),
         tier: Literal["exact", "contracted"] | None = None,
+        undecided: Iterable[str] = (),
     ) -> None:
         super().__init__(names)
         self.tier = tier
+        self.undecided = list(undecided)
 
 
 def identify_net(
     edges: Counter[Edge],
     topologies: Mapping[str, Topology],
     shells: int = SIGNATURE_SHELLS,
+    exact: bool = False,
 ) -> NetMatches:
     """Names of the library nets matching a quotient graph's signature.
 
@@ -714,6 +721,13 @@ def identify_net(
         Topology library to match against (e.g. Autografs.topologies).
     shells : int, optional
         Coordination sequence depth; both sides use the same value.
+    exact : bool, optional
+        Confirm every signature match with an exact periodic-graph
+        isomorphism test (autografs.net_exact.nets_isomorphic) on the
+        tier's reduced quotient graphs. Refuted candidates are dropped,
+        undecidable ones (an unstable net) move to ``undecided``
+        instead of the match list; a tier left with neither falls
+        through to the next. Default False: signatures only, as before.
 
     Returns
     -------
@@ -753,13 +767,21 @@ def identify_net(
             )
             == target_profile
         ]
-    exact = net_signature(edges, shells=shells, contract=False)
+    uncontracted = net_signature(edges, shells=shells, contract=False)
     exact_matches = sorted(
         name
         for name in candidates
-        if _topology_signature_cached(topologies[name], shells, False) == exact
+        if _topology_signature_cached(topologies[name], shells, False)
+        == uncontracted
     )
-    if exact_matches:
+    if exact:
+        confirmed, undecided = _confirm_exactly(
+            edges, exact_matches, topologies, shells, contract=False
+        )
+        if confirmed or undecided:
+            logger.debug(f"identify_net: exact tier confirmed {confirmed}")
+            return NetMatches(confirmed, tier="exact", undecided=undecided)
+    elif exact_matches:
         logger.debug(f"identify_net: exact-tier match: {exact_matches}")
         return NetMatches(exact_matches, tier="exact")
     fallback = sorted(
@@ -767,8 +789,50 @@ def identify_net(
         for name in candidates
         if _topology_signature_cached(topologies[name], shells, True) == contracted
     )
+    if exact:
+        confirmed, undecided = _confirm_exactly(
+            edges, fallback, topologies, shells, contract=True
+        )
+        logger.debug(f"identify_net: contracted tier confirmed {confirmed}")
+        found = bool(confirmed or undecided)
+        return NetMatches(
+            confirmed, tier="contracted" if found else None, undecided=undecided
+        )
     logger.debug(f"identify_net: contracted-tier match: {fallback or 'none'}")
     return NetMatches(fallback, tier="contracted" if fallback else None)
+
+
+def _confirm_exactly(
+    edges: Counter[Edge],
+    names: list[str],
+    topologies: Mapping[str, Topology],
+    shells: int,
+    contract: bool,
+) -> tuple[list[str], list[str]]:
+    """Split signature matches into exactly confirmed and undecided.
+
+    Both sides are reduced as the tier's signature reduced them (caps
+    pruned; 2-coordinated vertices contracted on the contracted tier
+    only), then compared with net_exact.nets_isomorphic. Refuted names
+    are dropped.
+    """
+    from autografs.net_exact import nets_isomorphic
+
+    if not names:
+        return [], []
+    target = contract_quotient_edges(edges, contract=contract)
+    confirmed: list[str] = []
+    undecided: list[str] = []
+    for name in names:
+        reference = contract_quotient_edges(
+            topology_quotient_edges(topologies[name]), contract=contract
+        )
+        verdict = nets_isomorphic(target, reference, shells=shells)
+        if verdict is True:
+            confirmed.append(name)
+        elif verdict is None:
+            undecided.append(name)
+    return confirmed, undecided
 
 
 @dataclass(frozen=True)
