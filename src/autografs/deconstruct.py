@@ -48,7 +48,9 @@ so in the quotient graph it is replaced by its points of extension
 (the atoms carrying cut bonds) joined along the rod axis - the
 O'Keeffe PoE convention - and net identification proceeds on that
 graph (typically matching on the contracted tier). 2-periodic (layer)
-building units raise DeconstructionError.
+building units raise DeconstructionError unless ``allow_layers=True``,
+which reports them as ``layer_units`` and enters them in the quotient
+through their points of extension (see autografs.layer_units).
 """
 
 from __future__ import annotations
@@ -69,6 +71,7 @@ from pymatgen.core.structure import Molecule, Structure
 
 from autografs.exceptions import AutografsError, DeconstructionError
 from autografs.fragment import Fragment
+from autografs.layer_units import LayerUnit, layer_lattice, layer_quotient_maps
 
 # _canonical and _split_image are net's gauge conventions; the unit
 # quotient graph below must share them exactly, so it uses the same
@@ -97,6 +100,7 @@ __all__ = [
     "BlueprintRecipe",
     "BuildingUnit",
     "Deconstruction",
+    "LayerUnit",
     "RodUnit",
     "deconstruct",
     "match_fragment",
@@ -311,6 +315,15 @@ class Deconstruction:
         (``rod_poe``) instead of a centroid. The point-slot
         constructor (``topology_from_deconstruction``) consumes the
         rod-free case; the rod case awaits the slot-run constructor.
+        Layer units (``allow_layers=True``) get a None centroid like
+        rods and no recipe entry of their own.
+    layer_units : list[LayerUnit]
+        2-periodic building units, reported only under
+        ``deconstruct(..., allow_layers=True)`` (otherwise a layer
+        raises). Like rods they have no finite fragment; in
+        ``quotient_edges`` each layer is replaced by its points of
+        extension joined through its own bond graph (see
+        autografs.layer_units).
     """
 
     structure: Structure
@@ -326,6 +339,7 @@ class Deconstruction:
     poe_merged: bool = False
     fused_bridges: int = 0
     blueprint: BlueprintRecipe | None = None
+    layer_units: list[LayerUnit] = field(default_factory=list)
 
     @property
     def is_catenated(self) -> bool:
@@ -346,6 +360,8 @@ class Deconstruction:
         kinds = Counter(unit.kind for unit in self.units)
         if self.rod_units:
             kinds["rod"] = len(self.rod_units)
+        if self.layer_units:
+            kinds["layer"] = len(self.layer_units)
         summary = ", ".join(
             f"{count} {kind}(s)" for kind, count in sorted(kinds.items())
         )
@@ -1380,6 +1396,7 @@ def deconstruct(
     topologies: Mapping[str, Topology] | None = None,
     fuse_parallel_bridges: bool = False,
     filter_rod_nets: bool = True,
+    allow_layers: bool = False,
 ) -> Deconstruction:
     """Deconstruct a periodic structure into SBUs and its net.
 
@@ -1408,6 +1425,12 @@ def deconstruct(
         pre-filter assignments (``net_candidates`` then equals
         ``topological_candidates``); a measurement switch, not a
         setting to build with.
+    allow_layers : bool, optional
+        Report 2-periodic (layer) building units as ``layer_units``
+        and identify the net through their points of extension (see
+        autografs.layer_units) instead of raising. Off by default, so
+        a layer raises DeconstructionError exactly as before. Inverse
+        side only: layer units cannot be built forward.
 
     Returns
     -------
@@ -1419,7 +1442,8 @@ def deconstruct(
     ------
     DeconstructionError
         For disordered input, structures with no periodic component,
-        2-periodic (layer) building units, or a bare rod with no
+        2-periodic (layer) building units (unless ``allow_layers``),
+        3-periodic building units, or a bare rod or layer with no
         framework connections.
 
     Examples
@@ -1460,6 +1484,12 @@ def deconstruct(
         if rank == 1:
             rod_indices.add(k)
             generators[k] = _rod_generator(mismatches)
+        elif rank == 2 and allow_layers:
+            # opt-in layer path: a (2, 3) integer basis marks the unit
+            # as a layer; it rides through bridge fusion with the rods
+            # (both are infinite units) and is split back out below
+            rod_indices.add(k)
+            generators[k] = layer_lattice(mismatches, structure.lattice.matrix)[0]
         elif rank >= 2:
             symbols = Counter(structure[i].specie.symbol for i in sorted(unit)[:50])
             raise DeconstructionError(
@@ -1485,6 +1515,14 @@ def deconstruct(
     fragments, built_units = _extract_fragments(
         structure, units, node_atoms, cuts, atom_to_unit, unwraps, rod_indices
     )
+    # infinite units with a 2-row generator are layers (allow_layers);
+    # rod_indices keeps only the rods from here on, and infinite_indices
+    # stands for both wherever an infinite unit has no centroid
+    infinite_indices = set(rod_indices)
+    layer_generators = {
+        k: generators.pop(k) for k in sorted(rod_indices) if generators[k].ndim == 2
+    }
+    rod_indices -= set(layer_generators)
 
     # rods enter the quotient through their points of extension: each
     # cut endpoint on a rod becomes its own vertex with a per-atom home
@@ -1575,7 +1613,33 @@ def deconstruct(
             "points of extension."
         )
 
-    unit_images = _unit_images(frac, units, unwraps, rod_indices)
+    # layers (allow_layers only): points of extension joined through
+    # the layer's own bond graph. Their vertex ids start past every rod
+    # PoE, so they never collide with the grouped-PoE fallback's ids
+    layers: list[LayerUnit] = []
+    layer_vertex: dict[int, int] = {}
+    layer_images: dict[int, np.ndarray] = {}
+    layer_links: list[tuple[int, int, np.ndarray]] = []
+    if layer_generators:
+        layers, layer_vertex, layer_images, layer_links = layer_quotient_maps(
+            structure,
+            bonds,
+            units,
+            unwraps,
+            layer_generators,
+            cuts,
+            atom_to_unit,
+            next_vertex,
+        )
+        poe_vertex.update(layer_vertex)
+        poe_images.update(layer_images)
+        rod_links += layer_links
+        logger.info(
+            f"\t[x] {len(layers)} layer unit(s) detected; quotient uses "
+            "points of extension joined within the layer."
+        )
+
+    unit_images = _unit_images(frac, units, unwraps, infinite_indices)
     quotient_edges = _unit_quotient(
         cuts, atom_to_unit, unwraps, unit_images, poe_vertex, poe_images, rod_links
     )
@@ -1592,7 +1656,7 @@ def deconstruct(
 
     recipe_centers: list[tuple[float, float, float] | None] = []
     for k, unit in enumerate(units):
-        if k in rod_indices:
+        if k in infinite_indices:
             recipe_centers.append(None)
             continue
         centroid = np.mean([frac[i] + unwraps[k][i] for i in sorted(unit)], axis=0)
@@ -1687,6 +1751,11 @@ def deconstruct(
                 len(units),
             )
             if len(merged_maps[0]) > len(set(merged_maps[0].values())):
+                if layer_generators:
+                    # layers keep their own (non-colliding) vertices
+                    merged_maps[0].update(layer_vertex)
+                    merged_maps[1].update(layer_images)
+                    merged_maps[2].extend(layer_links)
                 merged_nets, merged_candidates = _identify_with(*merged_maps)
                 if merged_candidates:
                     subframework_nets = merged_nets
@@ -1718,4 +1787,5 @@ def deconstruct(
         poe_merged=poe_merged,
         fused_bridges=fused_bridges,
         blueprint=blueprint_recipe,
+        layer_units=layers,
     )
