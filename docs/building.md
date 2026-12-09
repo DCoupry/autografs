@@ -463,6 +463,60 @@ defective = mof.supercell(2).defects(fraction=0.1, seed=42)
 
 See [Editing](editing.md) for supercells, defects, and functionalization.
 
+### Surface area, pocket volume and pore sizes
+
+Three opt-in descriptors extend the void fraction / LCD / PLD trio
+(none of them changes those three):
+
+```python
+asa = mof.accessible_surface_area()                 # N2 probe, 1.82 A
+asa.area, asa.m2_per_g, asa.m2_per_cm3              # A^2/cell, m^2/g, m^2/cm^3
+mof.accessible_surface_area(accessible_only=True)   # channel-facing part only
+
+vol = mof.accessible_volume()                       # probe-centre volume, split
+vol.accessible_fraction, vol.pocket_fraction        # channels vs closed pockets
+vol.accessible_cm3_per_g, vol.pocket_cm3_per_g
+
+psd = mof.pore_size_distribution(bin_width=0.25)    # geometric PSD
+psd.bin_edges, psd.volume_fraction, psd.cumulative, psd.dominant_diameter
+
+report = mof.porosity_report(extended=True)         # everything, one grid
+```
+
+- **Surface area** is the probe-centre surface (the boundary of the
+  union of vdW + probe spheres), sampled with `samples_per_atom`
+  golden-spiral points per atom (default 1000, fixed-seed orientation per
+  atom, so results are reproducible). With `accessible_only=True` each
+  surface point is classified on the distance grid as facing a
+  percolating channel or a closed pocket; points the grid cannot resolve
+  (no probe-open grid point next to them) are reported as
+  `unresolved_area`, not silently assigned.
+- **Accessible vs pocket volume**: the probe-centre region
+  (`void_fraction(probe_radius)`) partitioned by whether its open grid
+  component wraps onto its own periodic image. The two fractions sum to
+  that void fraction exactly.
+- **Pore size distribution** (Gelb-Gubbins convention): each void point
+  gets the diameter of the largest void sphere containing it, computed as
+  a granulometry (morphological opening) on the same grid. `cumulative`
+  is the fraction of the void in pores at least as wide as each lower
+  bin edge; the top populated bin holds the LCD.
+
+Measured accuracy on analytic cases (`tests/test_porosity_extras.py`):
+an isolated atom's area is exact (sphere, rel. 1e-9); two overlapping
+atoms match the two-cap union to 0.14% at 1000 samples; a slit made of a
+dense atom sheet, where each atom exposes only a ~0.5 A^2 cap, comes out
+3.3% low at 1000 samples and within 0.4% at 16000 - the sampling error
+grows as the exposed fraction per atom shrinks, so raise
+`samples_per_atom` for buried surfaces. Grid quantities (LCD, PSD
+diameters, volume fractions) are within about one `spacing` of the
+analytic value (slit width 11.8 A: LCD 11.55, PSD bin [11.5, 11.75) at
+`spacing=0.25`). A spherical pocket reports zero accessible area and
+volume and all of its volume as pocket; a cylindrical channel the
+reverse. On the MOF-5 fixture build (53 atoms) the extended report takes
+about 0.6 s and gives 3550 m^2/g, the order of published geometric
+values. These are geometric descriptors for ranking, not a replacement
+for Zeo++-grade analysis.
+
 ## UFF4MOF relaxation
 
 `relax` optimizes the geometry and cell with the UFF4MOF force field through
