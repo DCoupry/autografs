@@ -175,7 +175,7 @@ def _ring_size(graph: nx.Graph, atom: int, a: int, b: int) -> int | None:
     sub = graph.copy()
     sub.remove_node(atom)
     try:
-        return nx.shortest_path_length(sub, a, b) + 2
+        return int(nx.shortest_path_length(sub, a, b)) + 2
     except nx.NetworkXNoPath:
         return None
 
@@ -190,7 +190,7 @@ def _pyridyls(symbols, coords, graph) -> list[BindingSite]:
             continue
         if _ring_size(graph, n, *neighbours) != 6:
             continue
-        bisector = sum(_unit(coords[k] - coords[n]) for k in neighbours)
+        bisector = np.sum([_unit(coords[k] - coords[n]) for k in neighbours], axis=0)
         sites.append(
             BindingSite(kind="pyridyl", anchor=n, direction=_as_direction(-bisector))
         )
@@ -233,7 +233,7 @@ def _explicit_anchor(symbols, coords, graph, index: int) -> BindingSite:
             f"anchor atom {index} has no bonded neighbours: its connection "
             "direction is undefined (pass the dummy position via dummies=)"
         )
-    mean = sum(_unit(coords[k] - coords[index]) for k in neighbours)
+    mean = np.sum([_unit(coords[k] - coords[index]) for k in neighbours], axis=0)
     if float(np.linalg.norm(mean)) < 1e-3:
         raise ValueError(
             f"anchor atom {index} has no open valence (its bonds cancel); "
@@ -404,6 +404,8 @@ def fragment_from_file(
     from pathlib import Path
 
     molecule = Molecule.from_file(str(path))
+    if not isinstance(molecule, Molecule):  # IMolecule -> mutable Molecule
+        molecule = Molecule.from_sites(molecule.sites)
     if name is None:
         name = Path(path).stem
     return fragment_from_molecule(molecule, name=name, **kwargs)
