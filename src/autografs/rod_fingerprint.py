@@ -18,7 +18,10 @@ Like the finite fingerprint, names are meaningful only inside one
 shared vocabulary: a harvest's ``rods`` (deduplicated by ``merge_rod``)
 and ``fragments`` (deduplicated by ``merge_fragment``). A rod framework
 built from that harvest records the rod's library name on every rod
-atom and each lateral linker's name on its atoms, so the two directions
+atom and each lateral linker's name on its atoms - but the SAME name on
+the reflected template it places on opposite-handed runs, so
+``from_framework`` measures each repeat's hand (:func:`rod_handedness`)
+and re-expresses mirrored repeats in the vocabulary. The two directions
 meet:
 
 >>> harvest = mofgen.harvest(["rod-mof.cif"])
@@ -26,7 +29,7 @@ meet:
 ...     mofgen.deconstruct("rod-mof.cif"),
 ...     rods=harvest.rods, library=harvest.fragments)
 >>> built = mofgen.build_rod(topology, harvest.rods["rod_OZn"], linker)
->>> experimental == rod_fingerprint.from_framework(built)
+>>> experimental == rod_fingerprint.from_framework(built, rods=harvest.rods)
 
 The finite :class:`autografs.fingerprint.AssemblyFingerprint` is left
 untouched (same value, same hash); a :class:`RodAssemblyFingerprint` is

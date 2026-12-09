@@ -527,7 +527,7 @@ experimental = rod_fingerprint.from_deconstruction(
     mofgen.deconstruct("rod-mof.cif"),
     rods=harvest.rods, library=harvest.fragments)
 built = mofgen.build_rod(topology, harvest.rods["rod_OZn"], linker)
-experimental == rod_fingerprint.from_framework(built)   # True when realised
+experimental == rod_fingerprint.from_framework(built, rods=harvest.rods)
 ```
 
 `from_framework` counts each rod-repeat slot as one chemical repeat (it
@@ -538,6 +538,26 @@ for renamed frameworks. Rods absent from the vocabulary appear as
 and never equals a rod fingerprint. Tested on the synthetic Zn–O pillar
 (deconstruction ↔ build ↔ re-deconstruction, 1× and 2× cells) and on
 hand-built 4_1 helices of both hands; not yet measured on a corpus.
+
+**Both hands in one build.** On a centrosymmetric multi-rod net (`etb`,
+`etb-e` — the MOF-74 class) `build_rod` places the *reflected* template
+on the opposite-handed runs but records the library rod's name on every
+repeat, so the name alone would report a racemic build as one rod.
+`rod_fingerprint.rod_handedness(framework)` measures each repeat's helix
+sense from the geometry instead (+1/−1, 0 for a straight rod or a
+half-turn screw), and `from_framework(..., rods=harvest.rods)` renames the
+mirrored repeats to the vocabulary entry matching
+`mirrored_repeat(rod)` — or `unmatched:<base>` when the vocabulary holds
+one hand only, as `from_deconstruction` would. Without `rods=`, a
+two-handed build is split into `<name>(+)` / `<name>(-)` (which hand is
+the library rod is not recorded); pass the vocabulary when comparing
+against a deconstruction. Checked on the synthetic `etb` build (three
+rods of each hand) and hand-made two-helix frameworks; supercells keep
+the split.
+
+The framework fingerprint reads build provenance, so a functionalized
+framework fingerprints the same as the one it was made from (as for
+finite frameworks): decoration does not change the assembly.
 
 ## Scope & limitations
 
